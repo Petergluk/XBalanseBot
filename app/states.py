@@ -36,6 +36,7 @@ class AdminEditStates(StatesGroup):
     waiting_for_activities_description = State()
     waiting_for_welcome_bonus_text = State()
     waiting_for_digest_time = State()
+    waiting_for_digest_template = State()
 
 class FundPaymentStates(StatesGroup):
     """Состояния для процесса выплаты из фонда."""

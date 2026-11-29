@@ -72,12 +72,12 @@ def get_back_to_menu_keyboard() -> InlineKeyboardMarkup:
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_menu"], callback_data=GeneralAction(action="main_menu").pack()))
     return builder.as_markup()
 
-def get_back_to_settings_keyboard(setting_action: str = None) -> InlineKeyboardMarkup:
-    """Клавиатура с одной кнопкой Назад для возврата в меню настроек из FSM."""
+def get_back_to_settings_keyboard(setting_action: str = None, back_action: str = "back_to_settings") -> InlineKeyboardMarkup:
+    """Клавиатура с кнопкой Назад для возврата в меню настроек или подменю шаблонов из FSM."""
     builder = InlineKeyboardBuilder()
     if setting_action:
         builder.row(InlineKeyboardButton(text="🔄 Восстановить по умолчанию", callback_data=SettingsAction(action=f"reset_{setting_action}").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action=back_action).pack()))
     return builder.as_markup()
 
 async def get_welcome_bonus_setting_keyboard() -> InlineKeyboardMarkup:
@@ -401,26 +401,22 @@ def get_weekday_keyboard(selected_weekdays: list[int] = None) -> InlineKeyboardM
 async def get_settings_keyboard() -> InlineKeyboardMarkup:
     """Создает клавиатуру главного меню настроек."""
     builder = InlineKeyboardBuilder()
-    # 1. Широкая кнопка на 2 колонки
+    # 1. Широкие кнопки разделов: Демерредж и Шаблоны сообщений
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_demurrage"], callback_data=SettingsAction(action="menu_demurrage").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_templates"], callback_data=SettingsAction(action="menu_templates").pack()))
 
-    # Тексты (левая колонка) | Деньги и поощрения (правая колонка)
+    # 2. Экономика и поощрения (компактно по 2 в ряд)
     builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_edit_welcome_bot"], callback_data=SettingsAction(action="edit_welcome_bot").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_welcome_bonus"], callback_data=SettingsAction(action="set_welcome_bonus").pack())
-    )
-    builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_welcome_group"], callback_data=SettingsAction(action="edit_welcome_group").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_welcome_bonus"], callback_data=SettingsAction(action="set_welcome_bonus").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_exchange_rate"], callback_data=SettingsAction(action="set_exchange_rate").pack())
     )
     builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_edit_reminder"], callback_data=SettingsAction(action="edit_reminder").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack())
+        InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack())
     )
 
-    # Кнопки настройки источника бонусов, топиков и закрытого режима
+    # 3. Источник бонусов и Закрытый режим
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack()))
 
     from app.database import db
     closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
@@ -432,6 +428,21 @@ async def get_settings_keyboard() -> InlineKeyboardMarkup:
             callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack()
         )
     )
+    return builder.as_markup()
+
+
+def get_templates_settings_keyboard() -> InlineKeyboardMarkup:
+    """Создает клавиатуру подменю «📝 Шаблоны сообщений»."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_edit_welcome_bot"], callback_data=SettingsAction(action="edit_welcome_bot").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_welcome_group"], callback_data=SettingsAction(action="edit_welcome_group").pack()),
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_edit_reminder"], callback_data=SettingsAction(action="edit_reminder").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_edit_digest_template"], callback_data=SettingsAction(action="edit_digest_template").pack()),
+    )
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
     return builder.as_markup()
 
 
@@ -551,7 +562,7 @@ async def get_demurrage_settings_keyboard(is_enabled: bool) -> InlineKeyboardMar
 
 
 
-def get_welcome_group_prompt_keyboard(is_enabled: bool, setting_action: str = None) -> InlineKeyboardMarkup:
+def get_welcome_group_prompt_keyboard(is_enabled: bool, setting_action: str = None, back_action: str = "menu_templates") -> InlineKeyboardMarkup:
     """Клавиатура для вложенного промпта редактирования текста группы."""
     builder = InlineKeyboardBuilder()
     if is_enabled:
@@ -564,7 +575,7 @@ def get_welcome_group_prompt_keyboard(is_enabled: bool, setting_action: str = No
     builder.row(InlineKeyboardButton(text=toggle_text, callback_data=toggle_callback))
     if setting_action:
         builder.row(InlineKeyboardButton(text="🔄 Восстановить по умолчанию", callback_data=SettingsAction(action=f"reset_{setting_action}").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action=back_action).pack()))
     return builder.as_markup()
 
 

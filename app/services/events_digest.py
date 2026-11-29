@@ -91,35 +91,33 @@ def format_weekly_digest_html(
     bot_username: str,
     currency_symbol: str = CURRENCY_SYMBOL,
     now: datetime | None = None,
+    template: str | None = None,
 ) -> str:
-    """Форматирует HTML-пост еженедельного расписания событий для группы."""
+    """Форматирует HTML-пост еженедельного расписания событий для группы по настраиваемому шаблону."""
+    from app.lexicon import LEXICON_RU
+
     if now is None:
         now = datetime.now(MOSCOW_TZ)
 
     end_date = (now + timedelta(days=7)).date()
     period_str = f"{now.strftime('%d.%m')} – {end_date.strftime('%d.%m')}"
 
-    header = (
-        f"📅 <b>Афиша событий на неделю ({period_str})</b>\n\n"
-        "Ниже — все запланированные встречи и практики на ближайшие 7 дней."
-    )
-    footer = (
-        "\n\n👇 <b>Нажмите кнопку ниже</b>, чтобы перейти в бот и записаться на выбранное событие "
-        "(или подписаться на направление целиком):"
-    )
+    raw_template = (template or "").strip() or LEXICON_RU["default_events_digest_template"]
+    wrapper_overhead = len(raw_template) + 120
+    max_body_len = max(1500, 3850 - wrapper_overhead)
 
-    lines: list[str] = [header]
+    lines: list[str] = []
     current_day = None
     truncated_count = 0
-    max_body_len = 3850 - len(footer)
 
     for idx, (dt, event) in enumerate(occurrences):
         day = dt.date()
         day_header = ""
         if day != current_day:
+            prefix_nl = "\n\n" if current_day is not None else ""
             current_day = day
             day_name = WEEKDAYS_FULL_RU[day.weekday()]
-            day_header = f"\n\n📌 <b>{day_name}, {day.strftime('%d.%m')}</b>"
+            day_header = f"{prefix_nl}📌 <b>{day_name}, {day.strftime('%d.%m')}</b>"
 
         time_str = dt.strftime("%H:%M")
         raw_title = event.get("name") or event.get("activity_name") or "Событие"
@@ -162,8 +160,13 @@ def format_weekly_digest_html(
     if truncated_count > 0:
         lines.append(f"\n<i>… и ещё {truncated_count} событий в расписании бота</i>")
 
-    lines.append(footer)
-    return "".join(lines)
+    events_list_html = "".join(lines).strip()
+    result = raw_template.replace("{period}", period_str)
+    if "{events_list}" in result:
+        result = result.replace("{events_list}", events_list_html)
+    else:
+        result = f"{result}\n\n{events_list_html}"
+    return result
 
 
 def build_weekly_digest_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -226,7 +229,9 @@ async def publish_weekly_events_digest(bot: Bot, *, force: bool = False) -> dict
     if not bot_username:
         return {"ok": False, "reason": "no_bot_username"}
 
-    text = format_weekly_digest_html(occurrences, bot_username=bot_username, now=now)
+    from app.lexicon import LEXICON_RU
+    digest_template = await db.get_setting("events_digest_template", LEXICON_RU["default_events_digest_template"])
+    text = format_weekly_digest_html(occurrences, bot_username=bot_username, now=now, template=digest_template)
     keyboard = build_weekly_digest_keyboard(bot_username)
 
     thread_id_str = await db.get_setting("events_digest_thread_id", "0")

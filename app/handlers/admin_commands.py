@@ -570,14 +570,18 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         "edit_welcome_bot": (LEXICON_RU["msg_admin_prompt_edit_welcome_bot"], 'welcome_message_bot', LEXICON_RU["default_welcome_bot"], AdminEditStates.waiting_for_welcome_text),
         "edit_welcome_group": (LEXICON_RU["msg_admin_prompt_edit_welcome_group"], 'welcome_message_group', LEXICON_RU["default_welcome_group"], AdminEditStates.waiting_for_welcome_text_group),
         "edit_reminder": (LEXICON_RU["msg_admin_prompt_edit_reminder"], 'default_reminder_text', LEXICON_RU["default_reminder"], AdminEditStates.waiting_for_reminder_text),
+        "edit_digest_template": (LEXICON_RU["msg_admin_prompt_edit_digest_template"], 'events_digest_template', LEXICON_RU["default_events_digest_template"], AdminEditStates.waiting_for_digest_template),
         "edit_activities_desc": (LEXICON_RU["msg_admin_prompt_edit_activities_desc"], 'activities_description', LEXICON_RU["msg_activities_default_desc"], AdminEditStates.waiting_for_activities_description),
         "edit_bonus_message": (LEXICON_RU["msg_admin_prompt_edit_bonus_message"], 'welcome_bonus_message', LEXICON_RU["default_welcome_bonus"], AdminEditStates.waiting_for_welcome_bonus_text)
     }
+
+    template_actions = {"edit_welcome_bot", "edit_welcome_group", "edit_reminder", "edit_digest_template"}
 
     variable_tooltips = {
         "edit_welcome_bot": ["{username}"],
         "edit_welcome_group": ["{username}", "{bot_username}"],
         "edit_reminder": ["{event_name}", "{event_description}", "{start_date}", "{start_time}", "{cost}", "{currency_symbol}", "{link}", "{reminder_minutes}"],
+        "edit_digest_template": ["{period}", "{events_list}"],
         "edit_activities_desc": ["{username}"],
         "edit_bonus_message": ["{username}", "{amount}", "{currency_symbol}"]
     }
@@ -588,7 +592,7 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
 
         is_rich_text = action in (
             "edit_welcome_bot", "edit_welcome_group", "edit_reminder",
-            "edit_activities_desc", "edit_bonus_message"
+            "edit_digest_template", "edit_activities_desc", "edit_bonus_message"
         )
         display_val = _clean_template_html(current_val)
 
@@ -612,11 +616,22 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         elif action == "edit_welcome_group":
             from app.keyboards import get_welcome_group_prompt_keyboard
             enabled = (await db.get_setting('welcome_group_enabled', '1')) == '1'
-            kb = get_welcome_group_prompt_keyboard(enabled, setting_action=action)
+            kb = get_welcome_group_prompt_keyboard(enabled, setting_action=action, back_action="menu_templates")
+        elif action in template_actions:
+            kb = get_back_to_settings_keyboard(setting_action=action, back_action="menu_templates")
         else:
             kb = get_back_to_settings_keyboard(setting_action=action)
 
         await callback.message.edit_text(prompt_text, reply_markup=kb, parse_mode="HTML")
+        await callback.answer()
+    elif action == "menu_templates":
+        await state.clear()
+        from app.keyboards import get_templates_settings_keyboard
+        await callback.message.edit_text(
+            LEXICON_RU["msg_admin_templates_menu"],
+            reply_markup=get_templates_settings_keyboard(),
+            parse_mode="HTML",
+        )
         await callback.answer()
     elif action == "menu_demurrage":
         enabled_val = await db.get_setting('demurrage_enabled', '0')
@@ -771,8 +786,16 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             await db.set_setting(db_key, default_val)
             await callback.answer(LEXICON_RU["msg_admin_setting_reset_success"], show_alert=True)
             await state.clear()
-            keyboard = await get_settings_keyboard()
-            await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
+            if setting_key in template_actions:
+                from app.keyboards import get_templates_settings_keyboard
+                await callback.message.edit_text(
+                    LEXICON_RU["msg_admin_templates_menu"],
+                    reply_markup=get_templates_settings_keyboard(),
+                    parse_mode="HTML",
+                )
+            else:
+                keyboard = await get_settings_keyboard()
+                await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
         else:
             await callback.answer("Ошибка: Настройка не найдена.")
 
@@ -796,8 +819,7 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         is_on = callback_data.enabled
         await db.set_setting('welcome_group_enabled', '1' if is_on else '0')
         from app.keyboards import get_welcome_group_prompt_keyboard
-        current_state = await state.get_state()
-        new_keyboard = get_welcome_group_prompt_keyboard(is_on)
+        new_keyboard = get_welcome_group_prompt_keyboard(is_on, setting_action="edit_welcome_group", back_action="menu_templates")
         await callback.message.edit_reply_markup(reply_markup=new_keyboard)
         status_text = 'ВКЛЮЧЕНО' if is_on else 'ВЫКЛЮЧЕНО'
         await callback.answer(LEXICON_RU["msg_admin_welcome_group_toggled"].format(status=status_text))
@@ -843,7 +865,15 @@ async def _update_setting_and_finish(message: Message, state: FSMContext, key: s
         await db.set_setting(key, str(value))
         await message.answer(LEXICON_RU["msg_admin_setting_updated"])
         await state.clear()
-        await cmd_settings(message)
+        if key in ("welcome_message_bot", "welcome_message_group", "default_reminder_text", "events_digest_template"):
+            from app.keyboards import get_templates_settings_keyboard
+            await message.answer(
+                LEXICON_RU["msg_admin_templates_menu"],
+                reply_markup=get_templates_settings_keyboard(),
+                parse_mode="HTML",
+            )
+        else:
+            await cmd_settings(message)
     except (ValueError, InvalidOperation):
         await message.reply(LEXICON_RU["err_admin_format_retry"])
 
@@ -877,6 +907,10 @@ async def process_welcome_text_group(message: Message, state: FSMContext):
 @router.message(AdminEditStates.waiting_for_reminder_text)
 async def process_reminder_text(message: Message, state: FSMContext):
     await _update_setting_and_finish(message, state, 'default_reminder_text')
+
+@router.message(AdminEditStates.waiting_for_digest_template)
+async def process_digest_template(message: Message, state: FSMContext):
+    await _update_setting_and_finish(message, state, 'events_digest_template')
 
 @router.message(AdminEditStates.waiting_for_activities_description)
 async def process_activities_description_update(message: Message, state: FSMContext):

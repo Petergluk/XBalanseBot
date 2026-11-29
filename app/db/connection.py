@@ -92,6 +92,7 @@ class ConnectionManager(BaseRepository):
                     'welcome_bonus_amount': '1500',
                     'welcome_bonus_message': LEXICON_RU["default_welcome_bonus"],
                     'default_reminder_text': LEXICON_RU["default_reminder"],
+                    'events_digest_template': LEXICON_RU["default_events_digest_template"],
                     'activities_description': '<b>🎨 Активности сообщества</b>',
                     'closed_club_enabled': '1',
                     'demurrage_interval_days': '1',

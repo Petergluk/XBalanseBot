@@ -195,6 +195,13 @@ LEXICON_RU: dict[str, str] = {
         "Стоимость участия: {cost} {currency_symbol}\n\n"
         "Заходите по ссылке: {link}\n"
     ),
+    "default_events_digest_template": (
+        "📅 <b>Афиша событий на неделю ({period})</b>\n\n"
+        "Ниже — все запланированные встречи и практики на ближайшие 7 дней.\n\n"
+        "{events_list}\n\n"
+        "👇 <b>Нажмите кнопку ниже</b>, чтобы перейти в бот и записаться на выбранное событие "
+        "(или подписаться на направление целиком):"
+    ),
 
     # === Общие кнопки ===
     "btn_back": "⬅️ Назад",
@@ -554,9 +561,15 @@ LEXICON_RU: dict[str, str] = {
     "btn_exchange_rate": "💱 Курс обмена",
     "btn_demurrage_rate": "📉 % Демерреджа",
     "btn_demurrage_save": "💾 Сохранить изменения",
+    "btn_menu_templates": "📝 Шаблоны сообщений",
     "btn_edit_reminder": "📝 Шаблон напоминания",
     "btn_edit_welcome_bot": "📝 Приветствие (бот)",
     "btn_edit_welcome_group": "📝 Приветствие (группа)",
+    "btn_edit_digest_template": "📅 Шаблон афиши",
+    "msg_admin_templates_menu": (
+        "📝 <b>Шаблоны сообщений системы</b>\n\n"
+        "Выберите шаблон для просмотра и редактирования (поддерживается HTML-форматирование и переменные в фигурных скобках):"
+    ),
     "btn_demurrage_status": "📊 Статус демерреджа",
 
     # === Ошибки и уведомления ===
@@ -705,6 +718,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_admin_prompt_edit_welcome_bot": "Введите новый текст приветствия для бота",
     "msg_admin_prompt_edit_welcome_group": "Введите новый текст приветствия для группы",
     "msg_admin_prompt_edit_reminder": "Введите новый шаблон напоминания",
+    "msg_admin_prompt_edit_digest_template": "Введите новый шаблон еженедельной афиши событий",
     "msg_admin_prompt_edit_activities_desc": "Введите новое описание раздела активностей",
     "msg_admin_prompt_edit_bonus_message": "Введите текст начисления бонуса",
     "msg_admin_default_activities_desc": "<b>🎨 Активности сообщества</b>",

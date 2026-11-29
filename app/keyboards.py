@@ -399,34 +399,37 @@ def get_weekday_keyboard(selected_weekdays: list[int] = None) -> InlineKeyboardM
     return builder.as_markup()
 
 async def get_settings_keyboard() -> InlineKeyboardMarkup:
-    """Создает клавиатуру главного меню настроек."""
+    """Создает компактную 2-колоночную клавиатуру главного меню настроек (4 ряда по 2 кнопки)."""
     builder = InlineKeyboardBuilder()
-    # 1. Широкие кнопки разделов: Демерредж и Шаблоны сообщений
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_demurrage"], callback_data=SettingsAction(action="menu_demurrage").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_templates"], callback_data=SettingsAction(action="menu_templates").pack()))
+    # 1. Демерредж и Шаблоны (в один ряд)
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_demurrage"], callback_data=SettingsAction(action="menu_demurrage").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_templates"], callback_data=SettingsAction(action="menu_templates").pack()),
+    )
 
-    # 2. Экономика и поощрения (компактно по 2 в ряд)
+    # 2. Экономика: Welcome-бонус и Курс обмена (в один ряд)
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_welcome_bonus"], callback_data=SettingsAction(action="set_welcome_bonus").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_exchange_rate"], callback_data=SettingsAction(action="set_exchange_rate").pack())
+        InlineKeyboardButton(text=LEXICON_RU["btn_exchange_rate"], callback_data=SettingsAction(action="set_exchange_rate").pack()),
     )
+
+    # 3. Поощрения и Топики (в один ряд)
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack())
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack()),
     )
 
-    # 3. Источник бонусов и Закрытый режим
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()))
-
+    # 4. Источник бонусов и Инвайты (в один ряд)
     from app.database import db
     closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
     is_closed = closed_flag in ("1", "true", "yes")
     closed_btn_text = LEXICON_RU["btn_closed_club_on"] if is_closed else LEXICON_RU["btn_closed_club_off"]
     builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()),
         InlineKeyboardButton(
             text=closed_btn_text,
             callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack()
-        )
+        ),
     )
     return builder.as_markup()
 

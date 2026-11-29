@@ -499,7 +499,7 @@ LEXICON_RU: dict[str, str] = {
         "Баланс: <b>{balance} {currency_symbol}</b>"
     ),
     "btn_tag_rules": "🏷 Поощрения",
-    "btn_menu_bonus_source": "🏦 Источник бонусов (Казна / Фонд)",
+    "btn_menu_bonus_source": "🏦 Источник бонусов",
     "msg_admin_bonus_source_status": (
         "🏦 <b>Источник велком-бонусов и наград за теги</b>\n\n"
         "Текущий режим: <b>{mode_label}</b>\n\n"
@@ -507,7 +507,7 @@ LEXICON_RU: dict[str, str] = {
         "• <b>Только из Общего фонда</b> — бонусы выплачиваются только из накопленного демерреджа на счёте <code>id=0</code>.\n"
         "• <b>Ступенчато</b> — сначала расходуется накопленный демерредж из Общего фонда (<code>id=0</code>), а недостающая часть эмитируется в минус из Игровой казны."
     ),
-    "btn_menu_topics": "📌 Топики и сводка событий",
+    "btn_menu_topics": "📌 Топики",
     "msg_tag_rules_list_empty": "ℹ️ Нет активных правил. Добавьте первое: /add_tag_rule",
     "msg_tag_rules_list_header": "🏷 <b>Правила начисления по хэштегам:</b>\n\n",
     "msg_tag_rule_row": (
@@ -550,7 +550,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_no_thread_id": "ℹ️ Это сообщение отправлено в основном чате (General) или в группе без тем (thread_id отсутствует).",
 
     # Настройки администратора (Меню /settings)
-    "btn_menu_demurrage": "📉 Настройки демерреджа",
+    "btn_menu_demurrage": "📉 Демерредж",
     "btn_menu_welcome_group": "👋 Приветствие в группе",
     "btn_back": "⬅️ Назад",
     "btn_demurrage_on": "✅ Демерредж ВКЛЮЧЕН",
@@ -561,7 +561,7 @@ LEXICON_RU: dict[str, str] = {
     "btn_exchange_rate": "💱 Курс обмена",
     "btn_demurrage_rate": "📉 % Демерреджа",
     "btn_demurrage_save": "💾 Сохранить изменения",
-    "btn_menu_templates": "📝 Шаблоны сообщений",
+    "btn_menu_templates": "📝 Шаблоны",
     "btn_edit_reminder": "📝 Шаблон напоминания",
     "btn_edit_welcome_bot": "📝 Приветствие (бот)",
     "btn_edit_welcome_group": "📝 Приветствие (группа)",
@@ -697,8 +697,8 @@ LEXICON_RU: dict[str, str] = {
         "<b>Последние 10 транзакций:</b>\n{history_text}"
     ),
     "msg_closed_club_decoy": "🐈‍⬛ <i>Здесь ничего нет. Только тишина и спящий кот...</i>",
-    "btn_closed_club_on": "🔒 Закрытый режим (только по инвайтам): ВКЛ",
-    "btn_closed_club_off": "🔓 Закрытый режим (свободный вход): ВЫКЛ",
+    "btn_closed_club_on": "🔒 Инвайты: ВКЛ",
+    "btn_closed_club_off": "🔓 Инвайты: ВЫКЛ",
     "msg_invite_created": (
         "🎟 <b>Персональное одноразовое приглашение создано!</b>\n\n"
         "Отправьте эту ссылку лично другу, которого хотите пригласить в сообщество:\n"
@@ -1072,7 +1072,7 @@ LEXICON_RU: dict[str, str] = {
         "\n"
         "<b>4. Приём оплат Tribute, Топик Игромаркета и Афиша событий:</b>\n"
         "• <b>Tribute Webhook:</b> при оплате рублёвой/валютной подписки в Tribute сервер принимает вебхук, проверяет его через Redis на отсутствие дублей и автоматически начисляет орфы со счёта Казны.\n"
-        "• <b>Игромаркет и Топик афиши:</b> объявления <code>/offer</code> публикуются в топик из <code>/set_market_thread</code>. А еженедельная сводка событий публикуется и закрепляется в топике из <code>/set_digest_thread</code> по расписанию из раздела <code>/settings</code> → «📌 Топики и сводка событий» (или вручную по <code>/post_digest</code>)."
+        "• <b>Игромаркет и Топик афиши:</b> объявления <code>/offer</code> публикуются в топик из <code>/set_market_thread</code>. А еженедельная сводка событий публикуется и закрепляется в топике из <code>/set_digest_thread</code> по расписанию из раздела <code>/settings</code> → «📌 Топики» (или вручную по <code>/post_digest</code>)."
     ),
     "help_admin_commands": (
         "📦 <b>Все команды администратора (Полный справочник)</b>\n"

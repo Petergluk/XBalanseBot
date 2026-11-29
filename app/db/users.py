@@ -125,12 +125,13 @@ class UserRepository(BaseRepository):
                 await cur.execute("SELECT * FROM users WHERE telegram_id != 0 ORDER BY id LIMIT %s OFFSET %s", (limit, offset))
                 return await cur.fetchall()
 
-    async def create_user_invite(self, inviter_user_id: int, token: str) -> str:
-        """Создает одноразовый инвайт-токен от имени участника."""
+    async def create_user_invite(self, inviter_user_id: int, token: str, max_uses: int = 1) -> str:
+        """Создает инвайт-токен (одноразовый для участников или на max_uses активаций для админа)."""
+        safe_max = max(1, int(max_uses or 1))
         async with self.pool.connection() as conn:
             await conn.execute(
-                "INSERT INTO user_invites (token, inviter_user_id) VALUES (%s, %s)",
-                (token, inviter_user_id)
+                "INSERT INTO user_invites (token, inviter_user_id, max_uses, uses_count) VALUES (%s, %s, %s, 0)",
+                (token, inviter_user_id, safe_max)
             )
         return token
 
@@ -149,48 +150,124 @@ class UserRepository(BaseRepository):
                 )
                 return await cur.fetchone()
 
+    async def has_user_claimed_any_invite(self, telegram_id: int) -> bool:
+        """Проверяет, активировал ли данный telegram_id хотя бы один инвайт ранее."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT 1 FROM user_invite_claims WHERE claimed_by_telegram_id = %s
+                UNION
+                SELECT 1 FROM user_invites WHERE claimed_by_telegram_id = %s
+                LIMIT 1
+                """,
+                (telegram_id, telegram_id)
+            )
+            return bool(await cur.fetchone())
+
     async def claim_user_invite(self, token: str, telegram_id: int) -> Optional[Dict[str, Any]]:
         """
-        Атомарно закрепляет одноразовый инвайт за первым перешедшим telegram_id.
-        Если ссылка уже была активирована другим человеком — возвращает None.
+        Атомарно закрепляет одноразовый или многоразовый (до max_uses) инвайт за telegram_id.
+        Если лимит активаций исчерпан другими людьми — возвращает None.
         """
         async with self.pool.connection() as conn:
-            async with conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    """
-                    UPDATE user_invites
-                    SET claimed_by_telegram_id = %s
-                    WHERE token = %s
-                      AND (claimed_by_telegram_id IS NULL OR claimed_by_telegram_id = %s)
-                    RETURNING *
-                    """,
-                    (telegram_id, token, telegram_id)
-                )
-                return await cur.fetchone()
+            async with conn.transaction():
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute(
+                        "SELECT * FROM user_invites WHERE token = %s FOR UPDATE",
+                        (token,)
+                    )
+                    inv = await cur.fetchone()
+                    if not inv:
+                        return None
+
+                    invite_id = inv["id"]
+                    await cur.execute(
+                        "SELECT * FROM user_invite_claims WHERE invite_id = %s AND claimed_by_telegram_id = %s",
+                        (invite_id, telegram_id)
+                    )
+                    existing_claim = await cur.fetchone()
+                    if existing_claim or inv.get("claimed_by_telegram_id") == telegram_id:
+                        return inv
+
+                    max_uses = int(inv.get("max_uses") or 1)
+                    uses_count = int(inv.get("uses_count") or 0)
+                    # Учитываем старые одноразовые записи, где uses_count=0, но claimed_by_telegram_id уже заполнен
+                    if uses_count == 0 and inv.get("claimed_by_telegram_id") is not None:
+                        uses_count = 1
+
+                    if uses_count >= max_uses:
+                        return None
+
+                    await cur.execute(
+                        """
+                        INSERT INTO user_invite_claims (invite_id, claimed_by_telegram_id)
+                        VALUES (%s, %s)
+                        ON CONFLICT (invite_id, claimed_by_telegram_id) DO NOTHING
+                        """,
+                        (invite_id, telegram_id)
+                    )
+                    await cur.execute(
+                        """
+                        UPDATE user_invites
+                        SET uses_count = %s,
+                            claimed_by_telegram_id = COALESCE(claimed_by_telegram_id, %s)
+                        WHERE id = %s
+                        RETURNING *
+                        """,
+                        (uses_count + 1, telegram_id, invite_id)
+                    )
+                    return await cur.fetchone()
 
     async def finalize_user_invite(self, telegram_id: int, new_user_id: int) -> Optional[int]:
         """При завершении регистрации связывает нового участника с его пригласителем."""
         async with self.pool.connection() as conn:
-            async with conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    """
-                    UPDATE user_invites
-                    SET used_by_user_id = %s, used_at = NOW()
-                    WHERE claimed_by_telegram_id = %s AND used_by_user_id IS NULL
-                    RETURNING inviter_user_id
-                    """,
-                    (new_user_id, telegram_id)
-                )
-                row = await cur.fetchone()
-                if row and row.get("inviter_user_id"):
-                    inviter_id = row["inviter_user_id"]
-                    if inviter_id != new_user_id:
+            async with conn.transaction():
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute(
+                        """
+                        UPDATE user_invite_claims
+                        SET used_by_user_id = %s, used_at = NOW()
+                        WHERE claimed_by_telegram_id = %s AND used_by_user_id IS NULL
+                        RETURNING invite_id
+                        """,
+                        (new_user_id, telegram_id)
+                    )
+                    claim_row = await cur.fetchone()
+                    inviter_id = None
+                    if claim_row:
+                        await cur.execute(
+                            """
+                            UPDATE user_invites
+                            SET used_by_user_id = COALESCE(used_by_user_id, %s),
+                                used_at = COALESCE(used_at, NOW())
+                            WHERE id = %s
+                            RETURNING inviter_user_id
+                            """,
+                            (new_user_id, claim_row["invite_id"])
+                        )
+                        inv_row = await cur.fetchone()
+                        if inv_row:
+                            inviter_id = inv_row.get("inviter_user_id")
+                    else:
+                        await cur.execute(
+                            """
+                            UPDATE user_invites
+                            SET used_by_user_id = %s, used_at = NOW()
+                            WHERE claimed_by_telegram_id = %s AND used_by_user_id IS NULL
+                            RETURNING inviter_user_id
+                            """,
+                            (new_user_id, telegram_id)
+                        )
+                        inv_row = await cur.fetchone()
+                        if inv_row:
+                            inviter_id = inv_row.get("inviter_user_id")
+
+                    if inviter_id and inviter_id != new_user_id:
                         await conn.execute(
                             "UPDATE users SET invited_by_user_id = %s WHERE id = %s AND invited_by_user_id IS NULL",
                             (inviter_id, new_user_id)
                         )
                     return inviter_id
-                return None
 
     async def get_user_invite_tree(self, user_id: int) -> Dict[str, Any]:
         """Возвращает информацию о том, кто пригласил пользователя и кого пригласил он."""

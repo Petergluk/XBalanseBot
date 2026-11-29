@@ -162,12 +162,7 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                         logger.info(f"Blocked unverified user {message.from_user.id}: invalid or already claimed invite token {raw_token!r}")
                         return
                 else:
-                    async with db.pool.connection() as conn:
-                        cur = await conn.execute(
-                            "SELECT id FROM user_invites WHERE claimed_by_telegram_id = %s LIMIT 1",
-                            (message.from_user.id,)
-                        )
-                        has_claimed = await cur.fetchone()
+                    has_claimed = await db.has_user_claimed_any_invite(message.from_user.id)
                     if not has_claimed:
                         await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
                         logger.info(f"Blocked unverified user {message.from_user.id} in closed club mode (no invite)")
@@ -318,7 +313,11 @@ async def cmd_join_group(message: Message):
 
 @router.message(Command("invite", ignore_case=True))
 async def cmd_invite(message: Message):
-    """Генерирует персональную одноразовую ссылку-приглашение в бот для нового участника."""
+    """
+    Генерирует персональную ссылку-приглашение в бот.
+    Для обычных участников всегда одноразовая (max_uses=1).
+    Администратор может указать количество активаций: /invite 10.
+    """
     import secrets
     from app.config import SUPER_ADMIN_ID
 
@@ -340,12 +339,29 @@ async def cmd_invite(message: Message):
         await message.answer(LEXICON_RU["err_invite_members_only"], parse_mode="HTML")
         return
 
+    max_uses = 1
+    args = (message.text or "").split()
+    if len(args) > 1:
+        user_is_admin = await is_admin(user_id)
+        if not user_is_admin:
+            await message.answer(LEXICON_RU["err_invite_multi_admin_only"], parse_mode="HTML")
+            return
+        raw_count = args[1].strip()
+        if not raw_count.isdigit() or not (1 <= int(raw_count) <= 1000):
+            await message.answer(LEXICON_RU["err_invite_invalid_count"], parse_mode="HTML")
+            return
+        max_uses = int(raw_count)
+
     token = secrets.token_urlsafe(9)
-    await db.create_user_invite(user["id"], token)
+    await db.create_user_invite(user["id"], token, max_uses=max_uses)
     bot_info = await message.bot.get_me()
     invite_link = f"https://t.me/{bot_info.username}?start=inv_{token}"
+    if max_uses > 1:
+        text = LEXICON_RU["msg_invite_created_multi"].format(invite_link=invite_link, max_uses=max_uses)
+    else:
+        text = LEXICON_RU["msg_invite_created"].format(invite_link=invite_link)
     await message.answer(
-        LEXICON_RU["msg_invite_created"].format(invite_link=invite_link),
+        text,
         parse_mode="HTML",
         disable_web_page_preview=True,
     )

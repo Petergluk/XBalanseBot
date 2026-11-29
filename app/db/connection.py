@@ -72,6 +72,21 @@ class ConnectionManager(BaseRepository):
                         used_at TIMESTAMPTZ DEFAULT NULL
                     )
                 """)
+                await cur.execute("""
+                    ALTER TABLE user_invites
+                    ADD COLUMN IF NOT EXISTS max_uses INTEGER NOT NULL DEFAULT 1,
+                    ADD COLUMN IF NOT EXISTS uses_count INTEGER NOT NULL DEFAULT 0
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS user_invite_claims (
+                        invite_id INTEGER NOT NULL REFERENCES user_invites(id) ON DELETE CASCADE,
+                        claimed_by_telegram_id BIGINT NOT NULL,
+                        used_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+                        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        used_at TIMESTAMPTZ DEFAULT NULL,
+                        PRIMARY KEY (invite_id, claimed_by_telegram_id)
+                    )
+                """)
 
                 # FIN-NEW-04: Разрешаем 2 проводки welcome_bonus (из Фонда id=0 и Казны id=treasury_id) при stepwise-начислении
                 await cur.execute("DROP INDEX IF EXISTS uq_transactions_welcome_bonus")

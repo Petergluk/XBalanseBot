@@ -27,7 +27,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from psycopg.rows import dict_row
 
-from app.config import CURRENCY_SYMBOL, MAIN_GROUP_ID
+from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID, MAIN_GROUP_ID
+from app.services.events_digest import collect_weekly_occurrences, WEEKDAYS_SHORT_RU
 from app.database import db
 from app.lexicon import LEXICON_RU
 from app.handlers import activity_handlers, common as common_handlers, event_handlers
@@ -157,6 +158,13 @@ async def show_main_menu(message: Message | CallbackQuery):
     user = await db.get_user(telegram_id=user_id)
     if not user and user_id != SUPER_ADMIN_ID:
         if not is_member:
+            closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+            if closed_flag in ("1", "true", "yes"):
+                if isinstance(message, Message):
+                    await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+                elif isinstance(message, CallbackQuery):
+                    await message.answer(LEXICON_RU["msg_closed_club_decoy"], show_alert=True)
+                return
             await common_handlers.send_onboarding_prompt(message)
             return
         await ensure_user_exists(user_id, message.from_user.username, message.from_user.is_bot)
@@ -196,30 +204,48 @@ async def show_main_menu(message: Message | CallbackQuery):
     except Exception as e:
         logger.debug(f"Could not load commitments for dashboard: {e}")
 
-    # Ближайшее событие для пользователя (если есть в ближайшие 7 дней)
+    # Ближайшие события для пользователя (в ближайшие 7 дней, включая общие события и разовые записи)
     upcoming_event_str = ""
     try:
         user_subs = await db.get_user_subscriptions(user_id)
         sub_activity_ids = {s["activity_id"] for s in user_subs}
         all_events = await db.get_all_events()
         now = datetime.now(ZoneInfo("Europe/Moscow"))
-        week_ahead = now + timedelta(days=7)
+        occurrences = collect_weekly_occurrences(all_events, now=now, days=7)
         dated = []
-        for ev in all_events:
-            if not sub_activity_ids or ev["activity_id"] in sub_activity_ids:
-                next_run = get_next_run_time(
-                    ev["event_type"], ev.get("event_date"), ev.get("weekday"),
-                    ev.get("event_time"), ev.get("last_run"), ev.get("end_date")
-                )
-                if next_run and now <= next_run <= week_ahead:
-                    dated.append((next_run, ev))
-        if dated:
-            dated.sort(key=lambda x: x[0])
+        for run_dt, ev in occurrences:
+            is_base = (ev["activity_id"] == GENERAL_ACTIVITY_ID) or (ev["activity_id"] in sub_activity_ids)
+            is_participating = is_base
+            if ev.get("allow_manual_registration", True):
+                override = await db.get_user_event_override(user_id, ev["id"], run_dt.date())
+                if override:
+                    if override["status"] == "registered":
+                        is_participating = True
+                    elif override["status"] == "unregistered":
+                        is_participating = False
+            if is_participating:
+                dated.append((run_dt, ev))
+
+        if len(dated) == 1:
             next_time, next_ev = dated[0]
+            weekday_short = WEEKDAYS_SHORT_RU[next_time.weekday()]
+            ev_title = next_ev.get("name") or next_ev.get("activity_name") or "Событие"
             upcoming_event_str = LEXICON_RU["msg_dashboard_upcoming_event"].format(
-                event_name=escape(next_ev["name"]),
-                event_time=next_time.strftime("%d.%m %H:%M")
+                event_name=escape(ev_title),
+                event_time=f"{weekday_short}, {next_time.strftime('%d.%m %H:%M')}"
             )
+        elif len(dated) > 1:
+            event_lines = [LEXICON_RU["msg_dashboard_upcoming_events_header"]]
+            for run_time, ev in dated:
+                weekday_short = WEEKDAYS_SHORT_RU[run_time.weekday()]
+                ev_title = ev.get("name") or ev.get("activity_name") or "Событие"
+                event_lines.append(
+                    LEXICON_RU["msg_dashboard_upcoming_event_item"].format(
+                        event_name=escape(ev_title),
+                        event_time=f"{weekday_short}, {run_time.strftime('%d.%m %H:%M')}"
+                    )
+                )
+            upcoming_event_str = "\n".join(event_lines)
     except Exception as e:
         logger.debug(f"Could not load upcoming events for dashboard: {e}")
 

@@ -352,6 +352,25 @@ async def cmd_check(message: Message):
     history_text = LEXICON_RU["msg_admin_no_transactions"]
     if transactions:
         history_text = format_transactions_history(transactions, user['id'])
+
+    invite_tree = await db.get_user_invite_tree(user['id'])
+    inviter = invite_tree.get("inviter")
+    if inviter:
+        inviter_label = f"@{escape(inviter['username'])}" if inviter.get("username") else f"ID <code>{inviter['telegram_id']}</code>"
+    else:
+        inviter_label = "—"
+
+    invitees = invite_tree.get("invitees") or []
+    invited_count = len(invitees)
+    if invitees:
+        invitee_labels = [
+            f"@{escape(inv['username'])}" if inv.get("username") else f"ID <code>{inv['telegram_id']}</code>"
+            for inv in invitees
+        ]
+        invited_list_str = ", ".join(invitee_labels)
+    else:
+        invited_list_str = "—"
+
     response = LEXICON_RU["msg_admin_check_user"].format(
         username=escape(user['username'] or ''),
         telegram_id=user['telegram_id'],
@@ -359,6 +378,9 @@ async def cmd_check(message: Message):
         currency_symbol=CURRENCY_SYMBOL,
         is_admin='Да' if user['is_admin'] else 'Нет',
         grace_credit='Использован' if user['grace_credit_used'] else 'Доступен',
+        invited_by_str=inviter_label,
+        invited_count=invited_count,
+        invited_list_str=invited_list_str,
         transaction_count=user['transaction_count'],
         history_text=history_text
     )
@@ -779,6 +801,17 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         await callback.message.edit_reply_markup(reply_markup=new_keyboard)
         status_text = 'ВКЛЮЧЕНО' if is_on else 'ВЫКЛЮЧЕНО'
         await callback.answer(LEXICON_RU["msg_admin_welcome_group_toggled"].format(status=status_text))
+
+    elif action == "toggle_closed_club":
+        is_on = bool(callback_data.enabled)
+        await db.set_setting("closed_club_enabled", "1" if is_on else "0")
+        keyboard = await get_settings_keyboard()
+        await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
+        await callback.answer(
+            "🔒 Закрытый режим включён (вход только по одноразовым инвайтам)"
+            if is_on
+            else "🔓 Закрытый режим выключен (свободный вход)"
+        )
 
     elif action == "back_to_settings":
         await state.clear()

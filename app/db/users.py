@@ -124,3 +124,100 @@ class UserRepository(BaseRepository):
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT * FROM users WHERE telegram_id != 0 ORDER BY id LIMIT %s OFFSET %s", (limit, offset))
                 return await cur.fetchall()
+
+    async def create_user_invite(self, inviter_user_id: int, token: str) -> str:
+        """Создает одноразовый инвайт-токен от имени участника."""
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO user_invites (token, inviter_user_id) VALUES (%s, %s)",
+                (token, inviter_user_id)
+            )
+        return token
+
+    async def get_invite_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+        """Возвращает запись инвайта вместе с данными пригласившего участника."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT ui.*, u.username AS inviter_username, u.telegram_id AS inviter_telegram_id
+                    FROM user_invites ui
+                    JOIN users u ON ui.inviter_user_id = u.id
+                    WHERE ui.token = %s
+                    """,
+                    (token,)
+                )
+                return await cur.fetchone()
+
+    async def claim_user_invite(self, token: str, telegram_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Атомарно закрепляет одноразовый инвайт за первым перешедшим telegram_id.
+        Если ссылка уже была активирована другим человеком — возвращает None.
+        """
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    UPDATE user_invites
+                    SET claimed_by_telegram_id = %s
+                    WHERE token = %s
+                      AND (claimed_by_telegram_id IS NULL OR claimed_by_telegram_id = %s)
+                    RETURNING *
+                    """,
+                    (telegram_id, token, telegram_id)
+                )
+                return await cur.fetchone()
+
+    async def finalize_user_invite(self, telegram_id: int, new_user_id: int) -> Optional[int]:
+        """При завершении регистрации связывает нового участника с его пригласителем."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    UPDATE user_invites
+                    SET used_by_user_id = %s, used_at = NOW()
+                    WHERE claimed_by_telegram_id = %s AND used_by_user_id IS NULL
+                    RETURNING inviter_user_id
+                    """,
+                    (new_user_id, telegram_id)
+                )
+                row = await cur.fetchone()
+                if row and row.get("inviter_user_id"):
+                    inviter_id = row["inviter_user_id"]
+                    if inviter_id != new_user_id:
+                        await conn.execute(
+                            "UPDATE users SET invited_by_user_id = %s WHERE id = %s AND invited_by_user_id IS NULL",
+                            (inviter_id, new_user_id)
+                        )
+                    return inviter_id
+                return None
+
+    async def get_user_invite_tree(self, user_id: int) -> Dict[str, Any]:
+        """Возвращает информацию о том, кто пригласил пользователя и кого пригласил он."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT inv.id, inv.username, inv.telegram_id
+                    FROM users u
+                    LEFT JOIN users inv ON u.invited_by_user_id = inv.id
+                    WHERE u.id = %s
+                    """,
+                    (user_id,)
+                )
+                inviter = await cur.fetchone()
+                if not inviter or inviter.get("id") is None:
+                    inviter = None
+
+                await cur.execute(
+                    """
+                    SELECT id, username, telegram_id
+                    FROM users
+                    WHERE invited_by_user_id = %s
+                    ORDER BY id ASC
+                    """,
+                    (user_id,)
+                )
+                invitees = await cur.fetchall()
+
+        return {"inviter": inviter, "invitees": invitees}

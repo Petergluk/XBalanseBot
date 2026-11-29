@@ -77,6 +77,7 @@ async def show_activities_list(target: Message | CallbackQuery):
     explanation_text = await db.get_setting('activities_description')
     if not explanation_text:
         explanation_text = LEXICON_RU["msg_activities_default_desc"]
+    explanation_text = explanation_text.replace("\n\nВыберите направление:", "").replace("Выберите направление:", "").strip()
 
     explanation_text = safe_format_template(
         explanation_text,

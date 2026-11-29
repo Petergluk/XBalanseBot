@@ -151,7 +151,33 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
     if is_new and message.from_user.id != SUPER_ADMIN_ID:
         is_member = await check_is_group_member(message.bot, message.from_user.id)
         if not is_member:
-            if payload:
+            closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+            is_closed_club = closed_flag in ("1", "true", "yes")
+            if is_closed_club:
+                if payload.startswith("inv_"):
+                    raw_token = payload[4:].strip()
+                    claimed = await db.claim_user_invite(raw_token, message.from_user.id) if raw_token else None
+                    if not claimed:
+                        await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+                        logger.info(f"Blocked unverified user {message.from_user.id}: invalid or already claimed invite token {raw_token!r}")
+                        return
+                else:
+                    async with db.pool.connection() as conn:
+                        cur = await conn.execute(
+                            "SELECT id FROM user_invites WHERE claimed_by_telegram_id = %s LIMIT 1",
+                            (message.from_user.id,)
+                        )
+                        has_claimed = await cur.fetchone()
+                    if not has_claimed:
+                        await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+                        logger.info(f"Blocked unverified user {message.from_user.id} in closed club mode (no invite)")
+                        return
+            elif payload.startswith("inv_"):
+                raw_token = payload[4:].strip()
+                if raw_token:
+                    await db.claim_user_invite(raw_token, message.from_user.id)
+
+            if payload and not payload.startswith("inv_"):
                 await state.update_data(start_payload=payload)
             await send_onboarding_prompt(message)
             logger.info(f"Sent onboarding message to new unverified user {message.from_user.id}")
@@ -236,6 +262,9 @@ async def process_onboarding_agree(callback: CallbackQuery, state: FSMContext):
     await state.clear()
 
     await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    created_user = await db.get_user(telegram_id=callback.from_user.id)
+    if created_user:
+        await db.finalize_user_invite(callback.from_user.id, created_user["id"])
 
     is_member = await check_is_group_member(callback.bot, callback.from_user.id)
     # Если участник уже состоит в группе на момент принятия правил — начисляем велком-бонус (если ещё не получал)
@@ -277,10 +306,49 @@ async def cmd_join_group(message: Message):
     user = await db.get_user(telegram_id=message.from_user.id)
     if not user and message.from_user.id != SUPER_ADMIN_ID:
         if not await check_is_group_member(message.bot, message.from_user.id):
+            closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+            if closed_flag in ("1", "true", "yes"):
+                await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+                return
             await send_onboarding_prompt(message)
             return
     await ensure_user_exists(message.from_user.id, message.from_user.username, message.from_user.is_bot)
     await send_invite_link(message)
+
+
+@router.message(Command("invite", ignore_case=True))
+async def cmd_invite(message: Message):
+    """Генерирует персональную одноразовую ссылку-приглашение в бот для нового участника."""
+    import secrets
+    from app.config import SUPER_ADMIN_ID
+
+    user_id = message.from_user.id
+    user = await db.get_user(telegram_id=user_id)
+    is_member = await check_is_group_member(message.bot, user_id)
+
+    if not user and not is_member and user_id != SUPER_ADMIN_ID:
+        closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+        if closed_flag in ("1", "true", "yes"):
+            await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+        else:
+            await message.answer(LEXICON_RU["err_invite_members_only"], parse_mode="HTML")
+        return
+
+    await ensure_user_exists(user_id, message.from_user.username, message.from_user.is_bot)
+    user = await db.get_user(telegram_id=user_id)
+    if not user:
+        await message.answer(LEXICON_RU["err_invite_members_only"], parse_mode="HTML")
+        return
+
+    token = secrets.token_urlsafe(9)
+    await db.create_user_invite(user["id"], token)
+    bot_info = await message.bot.get_me()
+    invite_link = f"https://t.me/{bot_info.username}?start=inv_{token}"
+    await message.answer(
+        LEXICON_RU["msg_invite_created"].format(invite_link=invite_link),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
 
 
 @router.message(Command("help", ignore_case=True))
@@ -289,6 +357,14 @@ async def cmd_help(message: Message):
     Обработчик команды /help.
     Показывает разную справку в зависимости от типа чата и прав пользователя.
     """
+    from app.config import SUPER_ADMIN_ID
+    if message.chat.type == "private" and message.from_user.id != SUPER_ADMIN_ID:
+        user = await db.get_user(telegram_id=message.from_user.id)
+        if not user and not await check_is_group_member(message.bot, message.from_user.id):
+            closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+            if closed_flag in ("1", "true", "yes"):
+                await message.answer(LEXICON_RU["msg_closed_club_decoy"], parse_mode="HTML")
+                return
     await ensure_user_exists(message.from_user.id, message.from_user.username, message.from_user.is_bot)
 
     if message.chat.type in ('group', 'supergroup'):
@@ -324,6 +400,9 @@ async def on_user_join(event: ChatMemberUpdated, bot: Bot):
     logger.info(f"User {new_member.full_name} ({new_member.id}) joined the main group")
 
     await ensure_user_exists(new_member.id, new_member.username, new_member.is_bot)
+    joined_user = await db.get_user(telegram_id=new_member.id)
+    if joined_user:
+        await db.finalize_user_invite(new_member.id, joined_user["id"])
 
     credited = Decimal('0')
     try:

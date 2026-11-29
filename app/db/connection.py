@@ -56,6 +56,23 @@ class ConnectionManager(BaseRepository):
                     ADD COLUMN IF NOT EXISTS single_cost NUMERIC(12, 2) DEFAULT NULL
                 """)
 
+                # Автоматическая миграция для закрытого клуба и одноразовых инвайтов
+                await cur.execute("""
+                    ALTER TABLE users
+                    ADD COLUMN IF NOT EXISTS invited_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS user_invites (
+                        id SERIAL PRIMARY KEY,
+                        token VARCHAR(64) UNIQUE NOT NULL,
+                        inviter_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        claimed_by_telegram_id BIGINT DEFAULT NULL,
+                        used_by_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        used_at TIMESTAMPTZ DEFAULT NULL
+                    )
+                """)
+
                 # FIN-NEW-04: Разрешаем 2 проводки welcome_bonus (из Фонда id=0 и Казны id=treasury_id) при stepwise-начислении
                 await cur.execute("DROP INDEX IF EXISTS uq_transactions_welcome_bonus")
                 await cur.execute("""
@@ -75,7 +92,8 @@ class ConnectionManager(BaseRepository):
                     'welcome_bonus_amount': '1500',
                     'welcome_bonus_message': LEXICON_RU["default_welcome_bonus"],
                     'default_reminder_text': LEXICON_RU["default_reminder"],
-                    'activities_description': '<b>🎨 Активности сообщества</b>\n\nВыберите направление:',
+                    'activities_description': '<b>🎨 Активности сообщества</b>',
+                    'closed_club_enabled': '1',
                     'demurrage_interval_days': '1',
                     'demurrage_last_run': '1970-01-01',
                     'welcome_group_enabled': '1',
@@ -94,3 +112,7 @@ class ConnectionManager(BaseRepository):
                         "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
                         (key, value)
                     )
+                await cur.execute(
+                    "UPDATE settings SET value = %s WHERE key = 'activities_description' AND value = %s",
+                    ('<b>🎨 Активности сообщества</b>', '<b>🎨 Активности сообщества</b>\n\nВыберите направление:')
+                )

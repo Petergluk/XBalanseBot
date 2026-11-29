@@ -197,13 +197,11 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
             event['event_type'], event.get('event_date'), event.get('weekday'),
             event.get('event_time'), event.get('last_run'), event.get('end_date')
         )
-        date_str = ""
         if next_run_dt:
-            weekday_name = WEEKDAYS_RU[next_run_dt.weekday()]
-            month_name = MONTHS_RU[next_run_dt.month - 1]
-            date_str = f" ({weekday_name}, {next_run_dt.day} {month_name})"
-
-        button_text = f"🗓️ {event_name_display}{date_str}"
+            short_date = next_run_dt.strftime("%d.%m")
+            button_text = f"🗓️ {short_date} - {event_name_display}"
+        else:
+            button_text = f"🗓️ {event_name_display}"
         builder.row(InlineKeyboardButton(text=button_text, callback_data=EventAction(action="view_in_activity", event_id=event['id']).pack()))
 
     if activity_id != 1: # Системную активность нельзя отписывать
@@ -420,9 +418,20 @@ async def get_settings_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack())
     )
 
-    # Кнопки настройки источника бонусов и топиков
+    # Кнопки настройки источника бонусов, топиков и закрытого режима
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()))
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack()))
+
+    from app.database import db
+    closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
+    is_closed = closed_flag in ("1", "true", "yes")
+    closed_btn_text = LEXICON_RU["btn_closed_club_on"] if is_closed else LEXICON_RU["btn_closed_club_off"]
+    builder.row(
+        InlineKeyboardButton(
+            text=closed_btn_text,
+            callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack()
+        )
+    )
     return builder.as_markup()
 
 

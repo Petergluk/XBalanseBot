@@ -428,7 +428,7 @@ LEXICON_RU: dict[str, str] = {
     "btn_create_activity": "➕ Создать новую активность",
     "btn_edit_activities_desc": "📝 Изменить описание раздела",
     "btn_unsubscribe_activity": "✅ Вы подписаны",
-    "btn_subscribe_all_events": "🔔 Подписаться на все события",
+    "btn_subscribe_all_events": "🔔 Подписаться",
     "btn_edit": "✏️ Редактировать",
     "btn_create_event": "➕ Создать событие",
     "btn_list_subscribers": "👥 Список подписчиков",
@@ -592,6 +592,8 @@ LEXICON_RU: dict[str, str] = {
         "{commitments_str}"
     ),
     "msg_dashboard_upcoming_event": "\n📅 <b>Ближайшее событие:</b> {event_name} ({event_time} MSK)",
+    "msg_dashboard_upcoming_events_header": "\n📅 <b>Ближайшие события:</b>",
+    "msg_dashboard_upcoming_event_item": "  • {event_name} ({event_time} MSK)",
     "msg_dashboard_owed_by_me_header": "📤 <b>Вы должны передать:</b>",
     "msg_dashboard_owed_by_me_item": "  • «{title}» для {buyer}",
     "msg_dashboard_owed_to_me_header": "📥 <b>Вам должны предоставить:</b>",
@@ -676,9 +678,22 @@ LEXICON_RU: dict[str, str] = {
         "<b>Баланс:</b> {balance} {currency_symbol}\n"
         "<b>Админ:</b> {is_admin}\n"
         "<b>Кредит доверия:</b> {grace_credit}\n"
+        "<b>Кем приглашён:</b> {invited_by_str}\n"
+        "<b>Кого пригласил ({invited_count}):</b> {invited_list_str}\n"
         "<b>Всего транзакций:</b> {transaction_count}\n\n"
         "<b>Последние 10 транзакций:</b>\n{history_text}"
     ),
+    "msg_closed_club_decoy": "🐈‍⬛ <i>Здесь ничего нет. Только тишина и спящий кот...</i>",
+    "btn_closed_club_on": "🔒 Закрытый режим (только по инвайтам): ВКЛ",
+    "btn_closed_club_off": "🔓 Закрытый режим (свободный вход): ВЫКЛ",
+    "msg_invite_created": (
+        "🎟 <b>Персональное одноразовое приглашение создано!</b>\n\n"
+        "Отправьте эту ссылку лично другу, которого хотите пригласить в сообщество:\n"
+        "<code>{invite_link}</code>\n\n"
+        "⚠️ <b>Важно:</b> ссылка действует ровно на <b>1 человека</b> и сразу сгорает после первого перехода. "
+        "Не публикуйте её в открытых чатах."
+    ),
+    "err_invite_members_only": "❌ Создавать приглашения могут только действующие участники сообщества.",
     "msg_admin_status_already_set": "✅ Пользователь @{username} {status} администратором.",
     "msg_admin_status_changed": "✅ Пользователь @{username} {action} администратором.",
     "msg_admin_settings_menu": "⚙️ <b>Меню настроек системы</b>",
@@ -692,7 +707,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_admin_prompt_edit_reminder": "Введите новый шаблон напоминания",
     "msg_admin_prompt_edit_activities_desc": "Введите новое описание раздела активностей",
     "msg_admin_prompt_edit_bonus_message": "Введите текст начисления бонуса",
-    "msg_admin_default_activities_desc": "<b>🎨 Активности сообщества</b>\n\nВыберите направление:",
+    "msg_admin_default_activities_desc": "<b>🎨 Активности сообщества</b>",
 
     "msg_admin_prompt_current_quote": "✏️ {desc}:\n\n<i>Текущее значение:</i>\n<blockquote>{current_val}</blockquote>",
     "msg_admin_prompt_current_long": "✏️ {desc}:\n\n<i>Текущее значение:</i>\n<pre>{current_val}</pre>",
@@ -948,6 +963,7 @@ LEXICON_RU: dict[str, str] = {
         "• <code>/activity</code> — Каталог активностей и подписок\n"
         "• <code>/event</code> — Календарь событий на ближайшие 7 дней\n"
         "• <code>/offer</code> — Опубликовать объявление об обмене практикой/услугой\n"
+        "• <code>/invite</code> — Создать персональную одноразовую ссылку-приглашение в клуб для друга\n"
         "• <code>/join</code> — Получить персональную ссылку для входа в группу\n"
         "• <code>/cancel</code> — Отменить любой незавершённый диалог"
     ),
@@ -1050,7 +1066,8 @@ LEXICON_RU: dict[str, str] = {
         "\n"
         "<b>👥 Участники и права доступа:</b>\n"
         "• <code>/users [номер_страницы]</code> — Список всех участников в базе с их балансами (по 20 человек на страницу)\n"
-        "• <code>/check @username</code> — Полная карточка участника: баланс, статус кредита доверия, роль и 10 последних операций (<code>/check @fund</code> — выписка Общего фонда ID=0)\n"
+        "• <code>/check @username</code> — Полная карточка участника: баланс, кто его пригласил, кого пригласил он, статус кредита доверия, роль и 10 последних операций (<code>/check @fund</code> — выписка Общего фонда ID=0)\n"
+        "• <code>/invite</code> — Сгенерировать персональную одноразовую ссылку-приглашение в бот для нового участника\n"
         "• <code>/reset @username</code> <i>(только Суперадмин)</i> — Полностью удалить пользователя из БД с возвратом его остатка или долга в Казну (история сделок у вторых сторон сохраняется)\n"
         "• <code>/make_admin @username</code> <i>(только Суперадмин)</i> — Назначить участника администратором бота\n"
         "• <code>/remove_admin @username</code> <i>(только Суперадмин)</i> — Снять права администратора\n"

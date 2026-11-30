@@ -39,6 +39,7 @@ class AdminEditStates(StatesGroup):
     waiting_for_digest_template = State()
     waiting_for_welcome_delete_minutes = State()
     waiting_for_tag_delete_minutes = State()
+    waiting_for_tag_rule_edit_value = State()
 
 class FundPaymentStates(StatesGroup):
     """Состояния для процесса выплаты из фонда."""

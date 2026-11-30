@@ -33,15 +33,47 @@ class TagRewardRepository(BaseRepository):
     async def create_tag_rule(self, hashtag: str, min_chars: int, reward, limit_amount: int, limit_period_days: int,
                               thread_id: Optional[int], group_msg: Optional[str], bot_msg: Optional[str],
                               reaction: str) -> int:
+        clean_tag = hashtag.lstrip('#').lower()
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
+                    "SELECT id FROM tag_rules WHERE LOWER(hashtag) = %s ORDER BY id LIMIT 1",
+                    (clean_tag,)
+                )
+                existing = await cur.fetchone()
+                if existing:
+                    rule_id = existing[0]
+                    await cur.execute(
+                        """UPDATE tag_rules
+                           SET hashtag = %s, min_chars = %s, reward = %s, limit_amount = %s,
+                               limit_period_days = %s, thread_id = %s, group_msg = %s,
+                               bot_msg = %s, reaction = %s, is_active = TRUE
+                           WHERE id = %s""",
+                        (clean_tag, min_chars, reward, limit_amount, limit_period_days, thread_id, group_msg, bot_msg, reaction, rule_id)
+                    )
+                    return rule_id
+                await cur.execute(
                     """INSERT INTO tag_rules (hashtag, min_chars, reward, limit_amount, limit_period_days, thread_id, group_msg, bot_msg, reaction)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                    (hashtag.lstrip('#').lower(), min_chars, reward, limit_amount, limit_period_days, thread_id, group_msg, bot_msg, reaction)
+                    (clean_tag, min_chars, reward, limit_amount, limit_period_days, thread_id, group_msg, bot_msg, reaction)
                 )
                 row = await cur.fetchone()
                 return row[0] if row else 0
+
+    async def update_tag_rule_fields(self, rule_id: int, **fields) -> bool:
+        allowed = {
+            "hashtag", "min_chars", "reward", "limit_amount",
+            "limit_period_days", "thread_id", "group_msg", "bot_msg",
+            "reaction", "is_active"
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return False
+        set_clause = ", ".join(f"{k} = %s" for k in updates.keys())
+        params = list(updates.values()) + [rule_id]
+        async with self.pool.connection() as conn:
+            await conn.execute(f"UPDATE tag_rules SET {set_clause} WHERE id = %s", tuple(params))
+        return True
 
     async def delete_tag_rule(self, rule_id: int):
         async with self.pool.connection() as conn:

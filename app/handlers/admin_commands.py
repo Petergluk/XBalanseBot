@@ -689,7 +689,6 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         await callback.answer()
 
     elif action == "menu_tag_rules":
-        from app.handlers.admin_commands import cmd_list_tag_rules
         await cmd_list_tag_rules(callback)
         await callback.answer()
 
@@ -920,8 +919,8 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             del_min = int(mins_str)
             await db.set_setting("tag_reward_delete_minutes", str(del_min))
             del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+            await cmd_list_tag_rules(callback, override_del_min=del_min)
             await callback.answer(f"⏱ Автоудаление ответа бота на тэги: {del_label}")
-            await cmd_list_tag_rules(callback)
     elif action == "prompt_tag_del":
         await state.set_state(AdminEditStates.waiting_for_tag_delete_minutes)
         from app.keyboards import get_cancel_dialog_keyboard
@@ -1213,7 +1212,7 @@ async def cmd_get_thread_id(message: Message):
 
 
 @router.message(Command("list_tag_rules", ignore_case=True))
-async def cmd_list_tag_rules(target: Message | CallbackQuery):
+async def cmd_list_tag_rules(target: Message | CallbackQuery, override_del_min: int | None = None):
     """Показывает все правила начисления по хэштегам и настройку автоудаления ответа в группе."""
     rules = await db.get_all_tag_rules()
 
@@ -1221,8 +1220,11 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery):
     from aiogram.types import InlineKeyboardButton
     from app.callbacks import SettingsAction
 
-    del_min_raw = await db.get_setting("tag_reward_delete_minutes", "1")
-    del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 1
+    if override_del_min is not None:
+        del_min = override_del_min
+    else:
+        del_min_raw = await db.get_setting("tag_reward_delete_minutes", "1")
+        del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 1
     del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
 
     builder = InlineKeyboardBuilder()
@@ -1256,7 +1258,10 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery):
         if isinstance(target, Message):
             await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         elif isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+            try:
+                await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+            except Exception:
+                pass
         return
 
     text = LEXICON_RU["msg_tag_rules_list_header"]
@@ -1282,9 +1287,12 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery):
 
     text += f"\n\n⏱ <b>Исчезновение ответа бота в группе:</b> <b>{del_label}</b>"
 
-    # Добавляем кнопки удаления для каждого правила
+    # Кнопки редактирования и удаления для каждого правила
     for rule in rules:
-        builder.row(InlineKeyboardButton(text=f"🗑 Удалить #{rule['hashtag']}", callback_data=f"del_tag_rule_{rule['id']}"))
+        builder.row(
+            InlineKeyboardButton(text=f"✏️ Изменить #{rule['hashtag']}", callback_data=f"edit_tag_rule_{rule['id']}"),
+            InlineKeyboardButton(text=f"🗑 Удалить #{rule['hashtag']}", callback_data=f"del_tag_rule_{rule['id']}"),
+        )
     builder.row(*preset_btns)
     builder.row(InlineKeyboardButton(text="➕ Добавить правило", callback_data="add_tag_rule_btn"))
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=SettingsAction(action="back_to_settings").pack()))
@@ -1292,7 +1300,241 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery):
     if isinstance(target, Message):
         await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     elif isinstance(target, CallbackQuery):
-        await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        try:
+            await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        except Exception:
+            pass
+
+
+async def _show_tag_rule_edit_card(target: Message | CallbackQuery, rule_id: int):
+    """Отображает карточку точечного редактирования параметров правила #хэштега."""
+    rule = await db.get_tag_rule(rule_id)
+    if not rule:
+        if isinstance(target, CallbackQuery):
+            await target.answer(LEXICON_RU["err_tag_rule_not_found"], show_alert=True)
+        else:
+            await target.answer(LEXICON_RU["err_tag_rule_not_found"])
+        return
+
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+
+    limit_amt = rule.get("limit_amount") or 0
+    limit_days = rule.get("limit_period_days") or 0
+    if limit_amt == 0:
+        limit_desc = "Без лимита (0)"
+    elif limit_days == 0:
+        limit_desc = f"{limit_amt} раз (навсегда)"
+    elif limit_days == 1:
+        limit_desc = f"{limit_amt} раз / сутки"
+    elif limit_days == 7:
+        limit_desc = f"{limit_amt} раз / 7 дней"
+    else:
+        limit_desc = f"{limit_amt} раз за {limit_days} дн."
+
+    thread_desc = f"ID {rule['thread_id']}" if rule.get("thread_id") else "Любой топик"
+    group_msg_val = rule.get("group_msg") or "(не отправляется)"
+    bot_msg_val = rule.get("bot_msg") or "(стандартное сообщение)"
+    reaction_val = rule.get("reaction") or "🏅"
+    reward_str = format_amount(rule["reward"])
+
+    text = (
+        f"✏️ <b>Редактирование правила #{escape(rule['hashtag'])}</b> (ID: <code>{rule['id']}</code>)\n\n"
+        f"📏 <b>Мин. символов:</b> <b>{rule['min_chars']}</b>\n"
+        f"💰 <b>Награда:</b> <b>{reward_str} {CURRENCY_SYMBOL}</b>\n"
+        f"🔢 <b>Лимит:</b> <b>{limit_desc}</b>\n"
+        f"🧵 <b>Топик:</b> <b>{thread_desc}</b>\n"
+        f"🏅 <b>Реакция:</b> {escape(reaction_val)}\n\n"
+        f"💬 <b>Ответ бота в группе (нажмите, чтобы скопировать):</b>\n"
+        f"<code>{_to_copyable_plain_text(group_msg_val)}</code>\n\n"
+        f"✉️ <b>Сообщение в ЛС (нажмите, чтобы скопировать):</b>\n"
+        f"<code>{_to_copyable_plain_text(bot_msg_val)}</code>\n\n"
+        "👇 <b>Выберите параметр, который хотите изменить:</b>"
+    )
+
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=f"📏 Мин. симв. ({rule['min_chars']})", callback_data=f"edit_tag_field_{rule_id}:min_chars"),
+        InlineKeyboardButton(text=f"💰 Награда ({reward_str} {CURRENCY_SYMBOL})", callback_data=f"edit_tag_field_{rule_id}:reward"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🔢 Лимит срабатываний", callback_data=f"edit_tag_field_{rule_id}:limit_amount"),
+        InlineKeyboardButton(text="🗓 Период лимита (дн.)", callback_data=f"edit_tag_field_{rule_id}:limit_period_days"),
+    )
+    builder.row(
+        InlineKeyboardButton(text=f"🧵 Топик ({thread_desc})", callback_data=f"edit_tag_field_{rule_id}:thread_id"),
+        InlineKeyboardButton(text=f"🏅 Реакция ({reaction_val})", callback_data=f"edit_tag_field_{rule_id}:reaction"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="💬 Текст в группе", callback_data=f"edit_tag_field_{rule_id}:group_msg"),
+        InlineKeyboardButton(text="✉️ Текст в ЛС", callback_data=f"edit_tag_field_{rule_id}:bot_msg"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="⬅️ Назад к списку правил", callback_data="back_to_tag_rules")
+    )
+
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        except Exception:
+            await target.message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "back_to_tag_rules")
+async def process_back_to_tag_rules(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cmd_list_tag_rules(callback)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("edit_tag_rule_"))
+async def process_edit_tag_rule_menu(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    raw_id = callback.data.replace("edit_tag_rule_", "")
+    if not raw_id.isdigit():
+        await callback.answer("Некорректный ID правила.", show_alert=True)
+        return
+    await _show_tag_rule_edit_card(callback, int(raw_id))
+
+
+@router.callback_query(F.data.startswith("edit_tag_field_"))
+async def process_edit_tag_rule_field_prompt(callback: CallbackQuery, state: FSMContext):
+    payload = callback.data.replace("edit_tag_field_", "")
+    if ":" not in payload:
+        await callback.answer("Ошибка параметра.", show_alert=True)
+        return
+    rule_id_str, field = payload.split(":", 1)
+    if not rule_id_str.isdigit():
+        await callback.answer("Некорректный ID правила.", show_alert=True)
+        return
+    rule_id = int(rule_id_str)
+    rule = await db.get_tag_rule(rule_id)
+    if not rule:
+        await callback.answer(LEXICON_RU["err_tag_rule_not_found"], show_alert=True)
+        return
+
+    prompts_map = {
+        "min_chars": (
+            f"📏 <b>Минимальное количество символов для #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущее значение: <code>{rule['min_chars']}</code>\n"
+            "Введите новое целое число (например, <code>200</code>, или <code>0</code> — без ограничения):"
+        ),
+        "reward": (
+            f"💰 <b>Сумма награды для #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущее значение: <code>{format_amount(rule['reward'])}</code> {CURRENCY_SYMBOL}\n"
+            "Введите новую сумму в орфах (например, <code>1500</code>):"
+        ),
+        "limit_amount": (
+            f"🔢 <b>Лимит срабатываний для #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущее значение: <code>{rule.get('limit_amount') or 0}</code>\n"
+            "Введите, сколько раз участник может получить награду (<code>0</code> — без лимита, <code>1</code> — один раз):"
+        ),
+        "limit_period_days": (
+            f"🗓 <b>Период лимита (в днях) для #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущее значение: <code>{rule.get('limit_period_days') or 0}</code>\n"
+            "Введите число дней: <code>0</code> — навсегда (разовый бонус), <code>1</code> — в сутки, <code>7</code> — в неделю:"
+        ),
+        "thread_id": (
+            f"🧵 <b>ID топика для #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущее значение: <code>{rule.get('thread_id') or 0}</code>\n"
+            "Введите числовой ID топика (или <code>0</code>, чтобы правило работало во всех топиках группы):"
+        ),
+        "reaction": (
+            f"🏅 <b>Эмодзи-реакция на пост с #{escape(rule['hashtag'])}</b>\n\n"
+            f"Текущая реакция: {escape(rule.get('reaction') or '🏅')}\n"
+            "Отправьте новый эмодзи (например, ❤️, 🔥, 👍, 🏅):"
+        ),
+        "group_msg": (
+            f"💬 <b>Ответ бота в группе на #{escape(rule['hashtag'])}</b>\n\n"
+            "<i>Текущий текст (нажмите, чтобы скопировать в 1 клик):</i>\n"
+            f"<code>{_to_copyable_plain_text(rule.get('group_msg') or '')}</code>\n\n"
+            "Отправьте новый текст ответа в группе (или отправьте <code>-</code>, чтобы бот не писал ответ в группу).\n"
+            "Доступные переменные: <code>{mention}</code> <code>{amount}</code> <code>{currency_symbol}</code> <code>{hashtag}</code> <code>{balance}</code>"
+        ),
+        "bot_msg": (
+            f"✉️ <b>Сообщение в ЛС за #{escape(rule['hashtag'])}</b>\n\n"
+            "<i>Текущий текст (нажмите, чтобы скопировать в 1 клик):</i>\n"
+            f"<code>{_to_copyable_plain_text(rule.get('bot_msg') or '')}</code>\n\n"
+            "Отправьте новый текст сообщения в ЛС (или отправьте <code>-</code> для стандартного текста по умолчанию).\n"
+            "Доступные переменные: <code>{mention}</code> <code>{amount}</code> <code>{currency_symbol}</code> <code>{hashtag}</code> <code>{balance}</code>"
+        ),
+    }
+
+    prompt_text = prompts_map.get(field)
+    if not prompt_text:
+        await callback.answer("Неизвестное поле.", show_alert=True)
+        return
+
+    await state.set_state(AdminEditStates.waiting_for_tag_rule_edit_value)
+    await state.update_data(edit_tag_rule_id=rule_id, edit_tag_field=field)
+
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text="⬅️ Назад к правилу", callback_data=f"edit_tag_rule_{rule_id}"))
+    await callback.message.edit_text(prompt_text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(AdminEditStates.waiting_for_tag_rule_edit_value)
+async def process_tag_rule_edit_value_input(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    rule_id = data.get("edit_tag_rule_id")
+    field = data.get("edit_tag_field")
+
+    if raw.lower() == "cancel" or raw.startswith("/"):
+        await state.clear()
+        if rule_id:
+            await _show_tag_rule_edit_card(message, int(rule_id))
+        return
+
+    if not rule_id or not field:
+        await state.clear()
+        await cmd_list_tag_rules(message)
+        return
+
+    update_kwargs = {}
+    if field in ("min_chars", "limit_amount", "limit_period_days"):
+        if not raw.isdigit() or int(raw) < 0:
+            await message.reply("❌ Введите целое число ≥ 0.")
+            return
+        update_kwargs[field] = int(raw)
+        if field == "limit_amount" and int(raw) == 0:
+            update_kwargs["limit_period_days"] = 0
+    elif field == "reward":
+        from app.utils import validate_amount
+        try:
+            reward_val = validate_amount(raw)
+        except ValueError:
+            await message.reply("❌ Введите положительное число орфов, например: 500 или 1500.")
+            return
+        update_kwargs["reward"] = int(reward_val)
+    elif field == "thread_id":
+        if raw in ("0", "-", "нет", "none", "all"):
+            update_kwargs["thread_id"] = None
+        elif raw.lstrip("-").isdigit():
+            update_kwargs["thread_id"] = int(raw)
+        else:
+            await message.reply("❌ Введите числовой ID топика или 0 (для любого топика).")
+            return
+    elif field == "reaction":
+        update_kwargs["reaction"] = raw or "🏅"
+    elif field in ("group_msg", "bot_msg"):
+        if raw in ("-", "0", "нет", "none"):
+            update_kwargs[field] = None
+        else:
+            update_kwargs[field] = _clean_template_html(message.html_text or raw)
+
+    await db.update_tag_rule_fields(int(rule_id), **update_kwargs)
+    from app.handlers.tag_reward_handler import invalidate_tag_rules_cache
+    await invalidate_tag_rules_cache()
+    await state.clear()
+    await message.answer("✅ Параметр правила успешно обновлён!")
+    await _show_tag_rule_edit_card(message, int(rule_id))
 
 
 @router.callback_query(F.data == "add_tag_rule_btn")

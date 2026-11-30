@@ -503,6 +503,24 @@ async def process_event_single_cost(message: Message, state: FSMContext):
         await message.reply(LEXICON_RU["err_event_invalid_cost"])
 
 
+def get_reminder_time_presets_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура быстрого выбора времени 1-го (предварительного) напоминания + кнопка Отмена."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏱ 15 мин", callback_data="rem_preset_15"),
+            InlineKeyboardButton(text="⏱ 20 мин", callback_data="rem_preset_20"),
+            InlineKeyboardButton(text="⏱ 30 мин", callback_data="rem_preset_30"),
+            InlineKeyboardButton(text="⏱ 60 мин", callback_data="rem_preset_60"),
+        ],
+        [
+            InlineKeyboardButton(text="🚀 Только на старте (0 мин)", callback_data="rem_preset_0"),
+        ],
+        [
+            InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack()),
+        ],
+    ])
+
+
 @router.message(EventCreationStates.waiting_for_link)
 async def process_event_link(message: Message, state: FSMContext):
     data = await state.get_data()
@@ -521,7 +539,7 @@ async def process_event_link(message: Message, state: FSMContext):
 
     sent_message = await message.answer(
         LEXICON_RU["msg_event_ask_reminder_time"],
-        reply_markup=get_cancel_dialog_keyboard(),
+        reply_markup=get_reminder_time_presets_keyboard(),
         parse_mode="HTML"
     )
     message_ids.append(sent_message.message_id)
@@ -569,6 +587,31 @@ async def _build_live_reminder_preview(data: dict, reminder_time: int, template_
         reminder_minutes=reminder_time,
         link=html.escape(str(data.get('link') or "—")),
     )
+
+
+@router.callback_query(F.data.startswith("rem_preset_"), EventCreationStates.waiting_for_reminder_time)
+async def process_event_reminder_time_preset(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    reminder_time = int(callback.data.replace("rem_preset_", ""))
+    data = await state.get_data()
+    await state.update_data(reminder_time=reminder_time)
+    if reminder_time > 0:
+        await state.set_state(EventCreationStates.waiting_for_reminder_text)
+        default_reminder = await db.get_setting('default_reminder_text', LEXICON_RU["default_reminder"])
+        rendered_preview = await _build_live_reminder_preview(data, reminder_time, default_reminder)
+        prompt_text = LEXICON_RU["msg_event_ask_reminder_text"].format(
+            rendered_preview=rendered_preview,
+            default_reminder=html.escape(default_reminder),
+            vars_help=REMINDER_VARIABLES_HELP_TEXT
+        )
+        keyboard = get_use_default_keyboard(
+            LEXICON_RU["btn_use_default_reminder"],
+            EventCreationAction(action="use_default_reminder").pack()
+        )
+        await callback.message.edit_text(prompt_text, reply_markup=keyboard, parse_mode="HTML")
+    else:
+        await state.update_data(reminder_text=None)
+        await show_event_preview(callback, state)
 
 
 @router.message(EventCreationStates.waiting_for_reminder_time)
@@ -1053,10 +1096,47 @@ async def process_edit_event_reminder(callback: CallbackQuery, state: FSMContext
     current_time_str = f"За {current_time} мин." if current_time else LEXICON_RU["msg_event_no_reminder"]
     await callback.message.edit_text(
         LEXICON_RU["msg_event_edit_reminder_time"].format(current_time_str=current_time_str),
-        reply_markup=get_cancel_dialog_keyboard(),
+        reply_markup=get_reminder_time_presets_keyboard(),
         parse_mode="HTML"
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("rem_preset_"), EventEditStates.waiting_for_new_reminder_time)
+async def update_event_reminder_time_preset(callback: CallbackQuery, state: FSMContext, scheduler: AsyncIOScheduler):
+    await callback.answer()
+    new_time = int(callback.data.replace("rem_preset_", ""))
+    data = await state.get_data()
+    event_id = data['event_id']
+    await state.update_data(reminder_time=new_time)
+    if new_time > 0:
+        await state.set_state(EventEditStates.waiting_for_new_reminder_text)
+        event = await db.get_event(event_id)
+        default_reminder = await db.get_setting('default_reminder_text', LEXICON_RU["default_reminder"])
+        current_tpl = (event.get('reminder_text') if event else None) or default_reminder
+        rendered_preview = await _build_live_reminder_preview(dict(event) if event else data, new_time, current_tpl)
+        keyboard = get_use_default_keyboard(
+            LEXICON_RU["btn_use_default_reminder"],
+            EventCreationAction(action="use_default_reminder").pack()
+        )
+        await callback.message.edit_text(
+            LEXICON_RU["msg_event_edit_reminder_text"].format(
+                rendered_preview=rendered_preview,
+                default_reminder=html.escape(current_tpl),
+                vars_help=REMINDER_VARIABLES_HELP_TEXT
+            ),
+            reply_markup=keyboard,
+            parse_mode="HTML"
+        )
+    else:
+        await db.update_event(event_id, reminder_time=0, reminder_text=None)
+        try:
+            scheduler.remove_job(f"event_reminder_{event_id}")
+        except Exception:
+            pass
+        await callback.message.edit_text(LEXICON_RU["msg_event_reminder_disabled"], reply_markup=await get_event_edit_keyboard(event_id))
+        await state.clear()
+
 
 @router.message(EventEditStates.waiting_for_new_reminder_time)
 async def update_event_reminder_time(message: Message, state: FSMContext, scheduler: AsyncIOScheduler):

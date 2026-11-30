@@ -8,8 +8,10 @@
 - ИЗМЕНЕНИЕ: Полностью переписана логика определения участников в `handle_payment_for_event` и `handle_reminders_for_event`.
 - Теперь используется гибридная модель: базовые подписчики + разовые регистрации/отмены из таблицы `event_registration_overrides`.
 """
+import asyncio
 import logging
 import html
+from aiogram.exceptions import TelegramRetryAfter
 from datetime import datetime, date
 from decimal import Decimal
 from aiogram import Bot
@@ -131,6 +133,40 @@ async def run_event_reminder(event_id: int, bot: Bot, scheduled_start_dt: dateti
 
     await handle_reminders_for_event(bot, event, scheduled_start_dt)
 
+async def _send_throttled_notifications(bot: Bot, notifications: list[tuple[int, str, object]], max_window_seconds: float = 270.0):
+    """
+    Плавно отправляет уведомления участникам события без перегрузки Telegram.
+    - Если участников немного, отправляет с безопасной паузой (~10 сообщ./сек).
+    - Если участников сотни, равномерно распределяет отправку в пределах 4.5–5 минут.
+    - При получении TelegramRetryAfter (FloodWait 429) ждёт retry_after и повторяет отправку без потери сообщения.
+    """
+    total = len(notifications)
+    if total == 0:
+        return
+
+    # Базовая пауза между отправками: минимум 0.08 сек (~12 сообщ./сек, в 2.5 раза ниже лимита Telegram),
+    # а при сотнях участников — равномерное растягивание по окну до max_window_seconds (макс. 0.35 сек между сообщениями)
+    if total <= 25:
+        delay_sec = 0.08
+    else:
+        delay_sec = max(0.08, min(max_window_seconds / total, 0.35))
+
+    for idx, (tg_id, text_msg, reply_kb) in enumerate(notifications):
+        for attempt in range(3):
+            try:
+                await bot.send_message(tg_id, text_msg, parse_mode="HTML", reply_markup=reply_kb)
+                break
+            except TelegramRetryAfter as retry_err:
+                wait_s = float(getattr(retry_err, "retry_after", 3)) + 1.0
+                logger.warning(f"TelegramRetryAfter ({wait_s}s) while sending event notification to {tg_id}, sleeping and retrying...")
+                await asyncio.sleep(wait_s)
+            except Exception as e:
+                logger.warning(f"Failed to send event notification to user {tg_id}: {e}")
+                break
+        if idx < total - 1 and delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+
+
 async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: datetime | None = None):
     """Обрабатывает списания для конкретного наступившего события."""
     event_name = event['name'] or event['activity_name']
@@ -155,11 +191,7 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
         logger.info(f"No participants found for event {event['id']}, skipping payments.")
         return
 
-    logger.info(f"Processing payments for {len(participants)} users for event '{event_name}'.")
-
-    if sub_fee <= 0 and single_fee <= 0:
-        logger.info(f"Event {event['id']} has zero cost, skipping payments.")
-        return
+    logger.info(f"Processing start notifications and payments for {len(participants)} users for event '{event_name}'.")
 
     fund_user_id = SYSTEM_FUND_USER_ID
     notifications_to_send = []
@@ -172,9 +204,9 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                 if fee <= 0:
                     start_time_str = f"\n🕒 Начало: {next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})"
                     notification_text = (
-                        f"▶️ <b>Начинается событие: «{escaped_event_name}»</b>\n"
-                        f"🔗 Ссылка для подключения: {event.get('link') or '—'}{start_time_str}\n\n"
-                        f"Участие по вашему тарифу бесплатное."
+                        f"🚀 <b>Прямо сейчас начинаем: «{escaped_event_name}»!</b>\n"
+                        f"🔗 <b>Заходите по ссылке:</b> {event.get('link') or '—'}{start_time_str}\n\n"
+                        f"Участие бесплатное — ждём вас!"
                     )
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
                     continue
@@ -204,8 +236,8 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
 
                     start_time_str = f"\n🕒 Начало: {next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})"
                     notification_text = (
-                        f"▶️ <b>Начинается событие: «{escaped_event_name}»</b>\n"
-                        f"🔗 Ссылка для подключения: {event.get('link') or '—'}{start_time_str}\n\n"
+                        f"🚀 <b>Прямо сейчас начинаем: «{escaped_event_name}»!</b>\n"
+                        f"🔗 <b>Заходите по ссылке:</b> {event.get('link') or '—'}{start_time_str}\n\n"
                         f"С вашего счета списано {format_amount(fee)} {CURRENCY_SYMBOL} за участие."
                     )
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
@@ -238,24 +270,16 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                     )
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
 
-    # Отправляем сетевые уведомления в Telegram ПОСЛЕ коммита БД-транзакции (параллельно с лимитом Semaphore(10))
-    sem = asyncio.Semaphore(10)
-
-    async def _send_payment_notif(tg_id: int, text_msg: str, reply_kb):
-        async with sem:
-            try:
-                await bot.send_message(tg_id, text_msg, parse_mode="HTML", reply_markup=reply_kb)
-            except Exception as e:
-                logger.warning(f"Failed to send event payment notification to user {tg_id}: {e}")
-
+    # Отправляем стартовые напоминания («Прямо сейчас начинаем!») ПОСЛЕ коммита БД-транзакции
+    # с плавным распределением нагрузки (до 5 минут при сотнях участников) и защитой от FloodWait
     if notifications_to_send:
-        await asyncio.gather(*(_send_payment_notif(tg_id, text_msg, reply_kb) for tg_id, text_msg, reply_kb in notifications_to_send))
+        await _send_throttled_notifications(bot, notifications_to_send)
 
-    logger.info(f"Successfully processed payments for event {event['id']}.")
+    logger.info(f"Successfully processed start notifications and payments for event {event['id']}.")
 
 async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: datetime | None = None):
-    """Отправляет напоминания подписчикам события."""
-    if not event['reminder_text']:
+    """Отправляет предварительные напоминания (Напоминание №1) подписчикам события."""
+    if not event.get('reminder_time') or event['reminder_time'] <= 0:
         return
 
     next_run_dt = event_start_dt or get_next_run_time(
@@ -288,9 +312,8 @@ async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: date
     sub_fee = event['cost']
     single_fee = event['single_cost'] if event.get('single_cost') is not None else sub_fee
 
-    sem = asyncio.Semaphore(10)
-
-    async def _send_reminder(user: dict):
+    reminder_notifications = []
+    for user in participants:
         user_cost = single_fee if user.get('is_single_visitor') else sub_fee
         formatted_text = safe_format_template(
             reminder_text,
@@ -303,13 +326,9 @@ async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: date
             reminder_minutes=event['reminder_time'],
             link=event.get('link') or ''
         )
-        async with sem:
-            try:
-                await bot.send_message(user['telegram_id'], formatted_text, parse_mode="HTML")
-            except Exception as e:
-                logger.warning(f"Failed to send reminder to {user['telegram_id']} for event {event['id']}: {e}")
+        reminder_notifications.append((user['telegram_id'], formatted_text, None))
 
-    await asyncio.gather(*(_send_reminder(user) for user in participants))
+    await _send_throttled_notifications(bot, reminder_notifications)
 
 async def process_demurrage(bot: Bot):
     """Ежедневный процесс демерреджа."""

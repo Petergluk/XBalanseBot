@@ -37,7 +37,7 @@ async def health_check(request: web.Request):
     logger.info("Health check endpoint '/' was requested.")
     return web.Response(
         status=200,
-        text="I'm awake!\n\nSystem Health Dashboard: /status",
+        text="I'm awake!\n\nGame Economy & Igromarket Landing: /igromarket\nSystem Health Dashboard: /status",
         content_type="text/plain"
     )
 
@@ -192,6 +192,7 @@ async def handle_tribute_webhook(request: web.Request):
 async def run_webhook_server(bot: Bot, dp: Dispatcher, scheduler=None):
     """Запускает веб-сервер для приема вебхуков от Telegram и Tribute, а также дашборда."""
     from app.services.dashboard import dashboard_page_handler, api_status_handler
+    from app.services.economy_landing import economy_landing_handler
 
     app = web.Application()
     app['bot'] = bot
@@ -233,6 +234,8 @@ async def run_webhook_server(bot: Bot, dp: Dispatcher, scheduler=None):
                 return web.json_response({"error": "Unauthorized: valid secret token required"}, status=401)
         return await api_status_handler(request)
 
+    app.router.add_get('/igromarket', economy_landing_handler)
+    app.router.add_get('/economy', economy_landing_handler)
     app.router.add_get('/status', protected_dashboard_handler)
     app.router.add_get('/api/status', protected_api_status_handler)
 

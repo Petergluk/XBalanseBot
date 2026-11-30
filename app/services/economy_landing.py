@@ -1,6 +1,8 @@
 # XBalanseBot/app/services/economy_landing.py
 """
 Публичный интерактивный веб-лендинг игровой экономики Орфов (Ӫ) и Игромаркета.
+Создан специально для участников сообщества (переход из /help):
+максимум наглядности, человеческий язык без технического жаргона и лёгкие интерактивные примеры.
 Доступен на хостинге бота по адресам:
 - GET /igromarket
 - GET /economy
@@ -18,39 +20,39 @@ def render_economy_landing_html(
     demurrage_rate: str = "1",
     welcome_bonus: str = "1500",
 ) -> str:
-    """Рендерит самодостаточную HTML5-страницу лендинга игровой экономики с интерактивными симуляторами."""
+    """Рендерит дружелюбную, визуально чистую HTML5-страницу об экономике Орфов для участников клуба."""
     clean_bot = (bot_username or "").lstrip("@").strip()
     bot_url = f"https://t.me/{clean_bot}" if clean_bot else "#"
     bot_label = f"@{clean_bot}" if clean_bot else "Telegram-бот"
+
+    safe_bonus = int(float(welcome_bonus)) if str(welcome_bonus).replace(".", "", 1).isdigit() else 1500
+    safe_rate = float(demurrage_rate) if str(demurrage_rate).replace(".", "", 1).isdigit() else 1.0
+    rate_str = f"{safe_rate:g}"
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Игровая экономика Орфов (Ӫ) и Игромаркет практик</title>
-    <meta name="description" content="Интерактивный гид по экономике сообщества: нелинейный обмен практиками на Игромаркете, демерредж Сильвио Гезелля и закон сохранения баланса Σ = 0.">
+    <title>Как устроены Орфы (Ӫ) и Игромаркет — Гид для участников</title>
+    <meta name="description" content="Простое и наглядное объяснение экономики нашего сообщества: как обмениваться опытом без бартера, зачем нужен ночной 1% в общую копилку и как получать бонусы.">
     <style>
         :root {{
-            --bg-main: #020617;
-            --bg-card: #0f172a;
-            --bg-inner: #090d16;
-            --border: #1e293b;
-            --border-accent: rgba(16, 185, 129, 0.35);
-            --text-main: #f8fafc;
+            --bg-page: #070b14;
+            --bg-card: #111827;
+            --bg-soft: #1a2336;
+            --border: #243049;
+            --border-highlight: rgba(16, 185, 129, 0.45);
+            --text-primary: #f8fafc;
+            --text-secondary: #cbd5e1;
             --text-muted: #94a3b8;
-            --text-dim: #64748b;
             --emerald: #10b981;
-            --emerald-soft: rgba(16, 185, 129, 0.14);
-            --cyan: #06b6d4;
-            --cyan-soft: rgba(6, 182, 212, 0.14);
+            --emerald-bg: rgba(16, 185, 129, 0.14);
             --amber: #f59e0b;
-            --amber-soft: rgba(245, 158, 11, 0.14);
-            --rose: #f43f5e;
-            --rose-soft: rgba(244, 63, 94, 0.14);
-            --indigo: #6366f1;
+            --amber-bg: rgba(245, 158, 11, 0.14);
+            --cyan: #38bdf8;
+            --cyan-bg: rgba(56, 189, 248, 0.14);
             --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
-            --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }}
         * {{
             box-sizing: border-box;
@@ -61,10 +63,11 @@ def render_economy_landing_html(
             scroll-behavior: smooth;
         }}
         body {{
-            background-color: var(--bg-main);
-            color: var(--text-main);
+            background-color: var(--bg-page);
+            color: var(--text-primary);
             font-family: var(--font-sans);
-            line-height: 1.6;
+            font-size: 16px;
+            line-height: 1.65;
             -webkit-font-smoothing: antialiased;
         }}
         a {{
@@ -72,21 +75,22 @@ def render_economy_landing_html(
             text-decoration: none;
         }}
         .container {{
-            max-width: 1160px;
+            max-width: 960px;
             margin: 0 auto;
             padding: 0 20px;
         }}
-        /* Header */
-        .navbar {{
+
+        /* Top Bar */
+        .topbar {{
             position: sticky;
             top: 0;
-            z-index: 50;
-            background: rgba(2, 6, 23, 0.88);
+            z-index: 40;
+            background: rgba(7, 11, 20, 0.9);
             backdrop-filter: blur(12px);
             border-bottom: 1px solid var(--border);
         }}
-        .navbar-inner {{
-            height: 64px;
+        .topbar-inner {{
+            height: 68px;
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -95,1033 +99,843 @@ def render_economy_landing_html(
         .brand {{
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             font-weight: 800;
-            font-size: 17px;
-            letter-spacing: -0.02em;
+            font-size: 18px;
         }}
-        .brand-mark {{
-            width: 34px;
-            height: 34px;
-            border-radius: 10px;
-            background: var(--emerald-soft);
-            border: 1px solid var(--border-accent);
+        .orf-badge {{
+            width: 38px;
+            height: 38px;
+            border-radius: 12px;
+            background: var(--emerald-bg);
+            border: 1px solid var(--border-highlight);
             color: #34d399;
-            font-family: var(--font-mono);
             font-weight: 800;
-            font-size: 16px;
+            font-size: 19px;
             display: flex;
             align-items: center;
             justify-content: center;
         }}
-        .nav-links {{
+        .nav-menu {{
             display: flex;
             align-items: center;
-            gap: 22px;
-            font-size: 13px;
+            gap: 24px;
+            font-size: 14px;
+            font-weight: 500;
             color: var(--text-muted);
-            overflow-x: auto;
         }}
-        .nav-links a:hover {{
-            color: var(--text-main);
+        .nav-menu a:hover {{
+            color: var(--text-primary);
         }}
-        .btn-tg {{
-            padding: 8px 14px;
-            border-radius: 10px;
+        .cta-btn {{
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 10px 18px;
+            border-radius: 12px;
             background: var(--emerald);
             color: #022c22;
             font-weight: 700;
-            font-size: 13px;
+            font-size: 14px;
+            transition: transform 0.15s ease, opacity 0.15s ease;
             white-space: nowrap;
-            transition: opacity 0.15s ease;
         }}
-        .btn-tg:hover {{
-            opacity: 0.9;
+        .cta-btn:hover {{
+            opacity: 0.94;
+            transform: translateY(-1px);
         }}
 
-        /* Sections */
-        section {{
-            margin-top: 32px;
+        /* Hero */
+        .hero {{
+            padding: 48px 0 24px;
+            text-align: center;
+        }}
+        .hero h1 {{
+            font-size: clamp(28px, 4.5vw, 42px);
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            line-height: 1.2;
+            max-width: 780px;
+            margin: 0 auto 16px;
+        }}
+        .hero p {{
+            font-size: clamp(16px, 2vw, 19px);
+            color: var(--text-secondary);
+            max-width: 680px;
+            margin: 0 auto;
+        }}
+
+        /* Cards & Sections */
+        .section {{
+            margin-top: 36px;
         }}
         .card {{
             background: var(--bg-card);
             border: 1px solid var(--border);
-            border-radius: 20px;
-            padding: 28px;
+            border-radius: 24px;
+            padding: 32px;
         }}
-        .card-accent {{
-            border-color: var(--border-accent);
-        }}
-        .kicker {{
-            font-size: 12px;
-            font-weight: 600;
-            color: #34d399;
-            margin-bottom: 8px;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-        }}
-        .kicker-sep {{
-            color: var(--text-dim);
-        }}
-        h1 {{
-            font-size: clamp(24px, 3.5vw, 36px);
-            font-weight: 800;
-            letter-spacing: -0.025em;
-            line-height: 1.2;
-            margin-bottom: 14px;
-        }}
-        h2 {{
-            font-size: clamp(19px, 2.4vw, 24px);
+        .section-title {{
+            font-size: clamp(22px, 3vw, 28px);
             font-weight: 800;
             letter-spacing: -0.02em;
-            line-height: 1.3;
+            line-height: 1.25;
+            margin-bottom: 10px;
         }}
-        h3 {{
+        .section-subtitle {{
             font-size: 16px;
-            font-weight: 700;
-            margin-bottom: 6px;
+            color: var(--text-secondary);
+            margin-bottom: 24px;
         }}
-        .lead {{
-            font-size: 15px;
-            color: var(--text-muted);
-            max-width: 780px;
-        }}
-        .grid-2 {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-            gap: 20px;
-            margin-top: 24px;
-        }}
-        .grid-3 {{
+
+        /* 3 Simple Pillars */
+        .pillars-grid {{
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-            gap: 16px;
-            margin-top: 20px;
+            gap: 20px;
         }}
-        .grid-4 {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 14px;
-            margin-top: 20px;
-        }}
-        .inner-box {{
-            background: var(--bg-inner);
+        .pillar-card {{
+            background: var(--bg-card);
             border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 20px;
-        }}
-        .mono {{
-            font-family: var(--font-mono);
-            font-variant-numeric: tabular-nums;
-        }}
-        .bullet-list {{
-            list-style: none;
-            margin-top: 12px;
+            border-radius: 22px;
+            padding: 26px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
-            font-size: 14px;
-            color: #cbd5e1;
+            gap: 12px;
         }}
-        .bullet-list li {{
+        .pillar-icon {{
+            width: 48px;
+            height: 48px;
+            border-radius: 14px;
             display: flex;
-            align-items: flex-start;
-            gap: 10px;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
         }}
-        .dot {{
-            font-weight: 800;
-            flex-shrink: 0;
+        .pillar-card h3 {{
+            font-size: 19px;
+            font-weight: 700;
         }}
-        code {{
-            font-family: var(--font-mono);
-            font-size: 12px;
-            padding: 2px 6px;
-            border-radius: 6px;
-            background: rgba(148, 163, 184, 0.12);
-            color: #67e8f9;
+        .pillar-card p {{
+            font-size: 15px;
+            color: var(--text-secondary);
+            line-height: 1.6;
         }}
 
-        /* Interactive Buttons & Controls */
-        .btn-row {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-            margin: 16px 0;
-        }}
-        .action-btn {{
-            cursor: pointer;
-            padding: 9px 14px;
-            border-radius: 11px;
-            border: 1px solid var(--border);
-            background: var(--bg-inner);
-            color: var(--text-main);
-            font-size: 12.5px;
-            font-weight: 600;
-            font-family: var(--font-sans);
-            transition: all 0.15s ease;
-        }}
-        .action-btn:hover {{
-            background: #1e293b;
-            border-color: #334155;
-        }}
-        .action-btn.primary {{
-            background: var(--emerald-soft);
-            border-color: var(--border-accent);
-            color: #6ee7b7;
-        }}
-        .action-btn.primary:hover {{
-            background: rgba(16, 185, 129, 0.24);
-        }}
-        .action-btn.active-tab {{
-            background: #1e293b;
-            border-color: #475569;
-            color: #fff;
-        }}
-
-        /* Ledger Metric Value */
-        .big-number {{
-            font-family: var(--font-mono);
-            font-variant-numeric: tabular-nums;
-            font-size: 28px;
-            font-weight: 800;
-            margin: 8px 0;
-        }}
-        .formula-bar {{
-            background: var(--bg-inner);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 14px 18px;
+        /* Interactive Story: 3 People Chain */
+        .story-header {{
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            margin-bottom: 16px;
+            gap: 16px;
+            margin-bottom: 24px;
         }}
-
-        /* Step Highlight */
-        .step-card {{
-            transition: all 0.25s ease;
-            position: relative;
+        .story-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
         }}
-        .step-card.active-step {{
-            border-color: var(--emerald);
-            box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.3), 0 10px 25px -5px rgba(16, 185, 129, 0.15);
-        }}
-
-        /* Inputs & Sliders */
-        input[type="range"] {{
-            width: 100%;
-            accent-color: var(--emerald);
+        .person-card {{
+            background: var(--bg-soft);
+            border: 2px solid var(--border);
+            border-radius: 18px;
+            padding: 20px;
             cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 14px;
         }}
-        input[type="number"], input[type="text"], select {{
-            background: var(--bg-main);
-            border: 1px solid var(--border);
-            color: var(--text-main);
-            border-radius: 8px;
-            padding: 7px 10px;
-            font-size: 13px;
-            font-family: var(--font-sans);
-        }}
-        input[type="number"]:focus, input[type="text"]:focus, select:focus {{
-            outline: none;
+        .person-card.active {{
             border-color: var(--emerald);
+            background: rgba(16, 185, 129, 0.1);
+            transform: translateY(-2px);
         }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 12.5px;
+        .person-top {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
         }}
-        th, td {{
-            padding: 10px 12px;
-            text-align: left;
-            border-bottom: 1px solid var(--border);
+        .avatar {{
+            width: 42px;
+            height: 42px;
+            border-radius: 50%;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+            flex-shrink: 0;
         }}
-        th {{
+        .person-name {{
+            font-weight: 700;
+            font-size: 16px;
+        }}
+        .person-role {{
+            font-size: 13px;
             color: var(--text-muted);
+        }}
+        .person-desc {{
+            font-size: 14.5px;
+            color: var(--text-secondary);
+        }}
+        .person-badge {{
+            font-weight: 700;
+            font-size: 14px;
+            color: #34d399;
+            padding-top: 10px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }}
+        .story-banner {{
+            margin-top: 20px;
+            padding: 18px 22px;
+            border-radius: 16px;
+            background: var(--bg-soft);
+            border: 1px solid var(--border-highlight);
+            font-size: 16px;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }}
+
+        /* Interactive Buttons */
+        .btn {{
+            cursor: pointer;
+            padding: 12px 20px;
+            border-radius: 14px;
+            border: 1px solid var(--border);
+            background: var(--bg-soft);
+            color: var(--text-primary);
+            font-size: 15px;
             font-weight: 600;
-            background: rgba(15, 23, 42, 0.7);
+            font-family: var(--font-sans);
+            transition: all 0.15s ease;
         }}
-        .text-right {{
-            text-align: right;
+        .btn:hover {{
+            background: #243049;
         }}
-        footer {{
-            margin-top: 56px;
-            padding: 28px 0 40px;
-            border-top: 1px solid var(--border);
-            font-size: 12.5px;
-            color: var(--text-dim);
+        .btn-emerald {{
+            background: var(--emerald);
+            border-color: var(--emerald);
+            color: #022c22;
+            font-weight: 700;
+        }}
+        .btn-emerald:hover {{
+            background: #34d399;
+        }}
+
+        /* Personal Style Selector (3 Personas) */
+        .persona-tabs {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+            margin-bottom: 24px;
+        }}
+        .persona-tab {{
+            cursor: pointer;
+            padding: 18px;
+            border-radius: 16px;
+            border: 2px solid var(--border);
+            background: var(--bg-soft);
+            text-align: left;
+            color: var(--text-primary);
+            font-family: var(--font-sans);
+            transition: all 0.18s ease;
+        }}
+        .persona-tab:hover {{
+            border-color: #3b4d71;
+        }}
+        .persona-tab.active {{
+            border-color: var(--emerald);
+            background: var(--emerald-bg);
+        }}
+        .persona-tab-title {{
+            font-size: 16px;
+            font-weight: 700;
+            margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }}
+        .persona-tab-sub {{
+            font-size: 13.5px;
+            color: var(--text-muted);
+        }}
+        .persona-result {{
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            padding: 26px;
+            display: grid;
+            grid-template-columns: 1.3fr 1fr;
+            gap: 24px;
+            align-items: center;
+        }}
+        .result-highlight {{
+            background: var(--bg-card);
+            border: 1px solid var(--border-highlight);
+            border-radius: 18px;
+            padding: 22px;
             text-align: center;
         }}
-        @media (max-width: 640px) {{
+        .result-big {{
+            font-size: 36px;
+            font-weight: 800;
+            color: #34d399;
+            line-height: 1.15;
+            margin: 8px 0;
+        }}
+
+        /* Circle of Orfs (3 Buckets Sandbox) */
+        .buckets-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 16px;
+            margin-top: 20px;
+        }}
+        .bucket-card {{
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            border-radius: 18px;
+            padding: 22px;
+        }}
+        .bucket-val {{
+            font-size: 30px;
+            font-weight: 800;
+            margin: 8px 0;
+        }}
+        .sandbox-actions {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 20px 0 16px;
+        }}
+        .live-toast {{
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid var(--border-highlight);
+            border-radius: 14px;
+            padding: 16px 20px;
+            font-size: 15.5px;
+            color: #ecfdf5;
+        }}
+
+        /* Organizer Spoiler */
+        details.organizer-box {{
+            margin-top: 36px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            padding: 20px 28px;
+        }}
+        details.organizer-box summary {{
+            cursor: pointer;
+            font-weight: 700;
+            font-size: 16px;
+            color: var(--text-secondary);
+            list-style: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }}
+        details.organizer-box summary::-webkit-details-marker {{
+            display: none;
+        }}
+
+        footer {{
+            margin-top: 56px;
+            padding: 32px 0 48px;
+            border-top: 1px solid var(--border);
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 13.5px;
+        }}
+
+        @media (max-width: 720px) {{
             .card {{
-                padding: 20px 16px;
+                padding: 22px 18px;
             }}
-            .nav-links {{
+            .nav-menu {{
                 display: none;
+            }}
+            .persona-result {{
+                grid-template-columns: 1fr;
             }}
         }}
     </style>
 </head>
 <body>
-    <!-- Top Navigation -->
-    <header class="navbar">
-        <div class="container navbar-inner">
+    <!-- Sticky Header -->
+    <header class="topbar">
+        <div class="container topbar-inner">
             <a href="#top" class="brand">
-                <span class="brand-mark">Ӫ</span>
-                <span>Игромаркет &amp; Экономика Орфов</span>
+                <span class="orf-badge">Ӫ</span>
+                <span>Орфы и Игромаркет</span>
             </a>
-            <nav class="nav-links">
-                <a href="#pillars">Концепция</a>
-                <a href="#igromarket">Нелинейный обмен</a>
-                <a href="#zero-sum">Тренажёр Σ = 0</a>
-                <a href="#calculator">Калькулятор курса</a>
-                <a href="#demurrage">Симулятор демерреджа</a>
+            <nav class="nav-menu">
+                <a href="#why">В чём суть</a>
+                <a href="#story">Как это работает</a>
+                <a href="#for-me">Моя выгода</a>
+                <a href="#circle">Круговорот орфов</a>
             </nav>
-            <a href="{bot_url}" target="_blank" rel="noopener" class="btn-tg">Открыть {bot_label}</a>
+            <a href="{bot_url}" target="_blank" rel="noopener" class="cta-btn">Открыть {bot_label}</a>
         </div>
     </header>
 
     <main id="top" class="container">
-        <!-- 1. HERO & CORE PILLARS -->
-        <section id="pillars" class="card">
-            <div class="kicker">
-                <span>Внутренняя единица энергообмена Орф (Ӫ)</span>
-                <span class="kicker-sep">·</span>
-                <span>0% комиссия за переводы</span>
-                <span class="kicker-sep">·</span>
-                <span>Замкнутый контур Σ = 0</span>
+        <!-- 1. HERO -->
+        <section class="hero">
+            <h1>Орфы (Ӫ) — валюта живого обмена опытом внутри нашего сообщества</h1>
+            <p>
+                Здесь делятся практиками, благодарят друг друга за пользу и ходят на клубные эфиры — легко, без комиссии и без поиска прямого бартера.
+            </p>
+        </section>
+
+        <!-- 2. THREE SIMPLE IDEAS (10-second clarity) -->
+        <section id="why" class="pillars-grid">
+            <div class="pillar-card">
+                <div class="pillar-icon" style="background:var(--emerald-bg); color:#34d399;">🤝</div>
+                <h3>Обмен без поиска пары</h3>
+                <p>
+                    В обычном бартере нужно искать человека, которому нужна ваша практика именно тогда, когда вам нужна его. С орфами всё проще: вы помогаете одному участнику, а тратите полученные орфы у любого другого или на встречах клуба.
+                </p>
             </div>
-            <h1>Как устроена игровая экономика Орфов (Ӫ) и почему деньги в сообществе должны двигаться</h1>
-            <p class="lead">
-                Интерактивный гид по механике нелинейного обмена ценностями на Игромаркете, обеспечению орфов встречными обязательствами основателя (<code>ID-1 Игровая Казна</code>) и концепции «свободных денег» Сильвио Гезелля с ежедневным демерреджем в Общий Фонд (<code>@fund, ID-0</code>).
+
+            <div class="pillar-card">
+                <div class="pillar-icon" style="background:var(--cyan-bg); color:#38bdf8;">🌊</div>
+                <h3>Переводы — 0%, простой — {rate_str}% в день</h3>
+                <p>
+                    Любые переводы и благодарности между участниками бесплатны. Но если орфы просто лежат без дела, каждую ночь с них удерживается <b>{rate_str}%</b> за простой (демерредж) — чтобы валюта двигалась и помогала людям, а не копилась мёртвым грузом.
+                </p>
+            </div>
+
+            <div class="pillar-card">
+                <div class="pillar-icon" style="background:var(--amber-bg); color:#fbbf24;">🍯</div>
+                <h3>Ничего не сгорает зря</h3>
+                <p>
+                    Удержанный за простой {rate_str}% не исчезает: он переходит в <b>Общую копилку клуба</b>. Оттуда эти орфы каждый день возвращаются бонусами тем, кто пишет содержательные посты, отчёты и поддерживает жизнь сообщества.
+                </p>
+            </div>
+        </section>
+
+        <!-- 3. INTERACTIVE STORY: HOW 500 ORFS HELP 3 PEOPLE -->
+        <section id="story" class="section card">
+            <div class="story-header">
+                <div>
+                    <h2 class="section-title">Как 500 Ӫ помогают сразу троим людям</h2>
+                    <p class="section-subtitle" style="margin-bottom:0;">
+                        Нажмите кнопку справа или кликайте по карточкам героев, чтобы увидеть цепочку нелинейного обмена:
+                    </p>
+                </div>
+                <button type="button" class="btn btn-emerald" onclick="advanceStory()">▶ Следующий шаг истории</button>
+            </div>
+
+            <div class="story-grid">
+                <div class="person-card active" id="storyCard0" onclick="selectStory(0)">
+                    <div>
+                        <div class="person-top">
+                            <div class="avatar">👩🏼</div>
+                            <div>
+                                <div class="person-name">1. Анна</div>
+                                <div class="person-role">Новичок в клубе</div>
+                            </div>
+                        </div>
+                        <p class="person-desc" style="margin-top:12px;">
+                            Анна вступает в сообщество и сразу получает на свой баланс стартовые <b>{safe_bonus} Ӫ</b>.
+                        </p>
+                    </div>
+                    <div class="person-badge">На счету Анны: {safe_bonus} Ӫ</div>
+                </div>
+
+                <div class="person-card" id="storyCard1" onclick="selectStory(1)">
+                    <div>
+                        <div class="person-top">
+                            <div class="avatar">🧔🏻‍♂️</div>
+                            <div>
+                                <div class="person-name">2. Борис</div>
+                                <div class="person-role">Мастер телесных практик</div>
+                            </div>
+                        </div>
+                        <p class="person-desc" style="margin-top:12px;">
+                            Анна покупает у Бориса практику на Игромаркете за <b>500 Ӫ</b>. Борису не нужно ничего брать у Анны взамен.
+                        </p>
+                    </div>
+                    <div class="person-badge" style="color:#38bdf8;">Борис получил +500 Ӫ</div>
+                </div>
+
+                <div class="person-card" id="storyCard2" onclick="selectStory(2)">
+                    <div>
+                        <div class="person-top">
+                            <div class="avatar">👩🏻‍💼</div>
+                            <div>
+                                <div class="person-name">3. Виктория</div>
+                                <div class="person-role">Коуч и консультант</div>
+                            </div>
+                        </div>
+                        <p class="person-desc" style="margin-top:12px;">
+                            Борис переводит эти <b>500 Ӫ</b> Виктории за личную сессию. Одни и те же 500 Ӫ уже помогли двоим людям!
+                        </p>
+                    </div>
+                    <div class="person-badge" style="color:#fbbf24;">Виктория получила +500 Ӫ</div>
+                </div>
+
+                <div class="person-card" id="storyCard3" onclick="selectStory(3)">
+                    <div>
+                        <div class="person-top">
+                            <div class="avatar">🎙</div>
+                            <div>
+                                <div class="person-name">4. Клубный эфир</div>
+                                <div class="person-role">Встреча сообщества</div>
+                            </div>
+                        </div>
+                        <p class="person-desc" style="margin-top:12px;">
+                            Виктория идёт на субботний эфир клуба за <b>500 Ӫ</b>. Круг замкнулся, а три человека получили реальную пользу.
+                        </p>
+                    </div>
+                    <div class="person-badge" style="color:#34d399;">Пользы создано на 1 500 Ӫ</div>
+                </div>
+            </div>
+
+            <div class="story-banner">
+                <span id="storyCaption">
+                    <b>Шаг 1 из 4:</b> Анна пришла в клуб и получила стартовые {safe_bonus} Ӫ — она может сразу записаться на практику к любому участнику.
+                </span>
+            </div>
+        </section>
+
+        <!-- 4. HOW DOES IT AFFECT ME? (3 Simple Personas) -->
+        <section id="for-me" class="section card">
+            <h2 class="section-title">А как это работает лично для меня?</h2>
+            <p class="section-subtitle">
+                Выберите свой ритм участия в клубе и посмотрите, что происходит с вашим балансом на примере 8-недельной программы:
             </p>
 
-            <div class="grid-2">
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; color:#34d399; font-family:var(--font-mono); margin-bottom:6px;">
-                        <span>01. Фундамент единицы учёта</span>
-                        <span style="color:var(--text-dim);">Ориентир: 1 Ӫ ≈ 1 ₽</span>
-                    </div>
-                    <h3>1. Орфы (Ӫ) — инструмент энергообмена</h3>
-                    <ul class="bullet-list">
-                        <li><span class="dot" style="color:var(--emerald);">•</span><span>Орфы используются для <b>нелинейного обмена практиками и ценностями</b> между участниками на Игромаркете (<code>/offer</code>), благодарностей под постами (<code>/donate</code>) и оплаты клубных событий.</span></li>
-                        <li><span class="dot" style="color:var(--amber);">•</span><span><b>Правовой статус:</b> орфы — условная игровая единица учёта внутри сообщества (не является платёжным средством или ЦФА) и не подлежит обратному обмену на фиат.</span></li>
-                        <li><span class="dot" style="color:var(--cyan);">•</span><span><b>Обеспечение обязательствами:</b> выпуск орфов создаёт минус на счёте <code>ID-1 (Игровая Казна)</code>, а оплата клубных эфиров и практик в момент выдачи ссылки гасит этот минус.</span></li>
-                    </ul>
-                </div>
-
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; color:#22d3ee; font-family:var(--font-mono); margin-bottom:6px;">
-                        <span>02. Скорость обращения</span>
-                        <span style="color:var(--text-dim);">0% за перевод · {demurrage_rate}% за простой</span>
-                    </div>
-                    <h3>2. Демерредж — плата за простой, а не за движение</h3>
-                    <ul class="bullet-list">
-                        <li><span class="dot" style="color:var(--cyan);">•</span><span>В обычной финансовой системе комиссией облагается <b>движение</b> денег, а хранение поощряется. У нас наоборот: <b>любые переводы орфов бесплатны (0%)</b>, а плата берётся только за <b>хранение без движения</b>.</span></li>
-                        <li><span class="dot" style="color:var(--emerald);">•</span><span><b>Демерредж</b> — термин из морского дела (плата за простой судна в порту). Каждую ночь в <code>00:01 МСК</code> с положительного остатка удерживается <b>{demurrage_rate}%</b> (минимум 1 Ӫ) в <code>@fund (Общий Фонд ID-0)</code>.</span></li>
-                        <li><span class="dot" style="color:var(--amber);">•</span><span>Накопленный в Фонде демерредж не сгорает — он автоматически возвращается активным участникам бонусами за отчёты и посты с <code>#хэштегами</code>!</span></li>
-                    </ul>
-                </div>
-            </div>
-        </section>
-
-        <!-- 2. INTERACTIVE IGROMARKET NON-LINEAR EXCHANGE -->
-        <section id="igromarket" class="card">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; padding-bottom:18px; border-bottom:1px solid var(--border);">
-                <div>
-                    <div class="kicker">Почему прямой бартер «ты мне — я тебе» блокирует 90% обменов</div>
-                    <h2>Нелинейный обмен практиками на Игромаркете в действии</h2>
-                </div>
-                <div style="display:flex; gap:8px;">
-                    <button type="button" class="action-btn primary" onclick="nextExchangeStep()">▶ Следующий шаг цепочки</button>
-                    <button type="button" class="action-btn" onclick="toggleBarterInfo()" id="barterToggleBtn">В чём проблема бартера?</button>
-                </div>
+            <div class="persona-tabs">
+                <button type="button" class="persona-tab active" id="pTab0" onclick="selectPersona(0)">
+                    <div class="persona-tab-title">🛋 Спокойно учусь</div>
+                    <div class="persona-tab-sub">Просто хожу на эфиры и практики, ничего не продаю</div>
+                </button>
+                <button type="button" class="persona-tab" id="pTab1" onclick="selectPersona(1)">
+                    <div class="persona-tab-title">✍️ Делюсь отчётами</div>
+                    <div class="persona-tab-sub">Пишу посты с хэштегами по итогам практик</div>
+                </button>
+                <button type="button" class="persona-tab" id="pTab2" onclick="selectPersona(2)">
+                    <div class="persona-tab-title">🚀 Обмениваюсь опытом</div>
+                    <div class="persona-tab-sub">Провожу 1 свою практику в неделю для участников</div>
+                </button>
             </div>
 
-            <div id="barterInfoBox" class="inner-box" style="display:none; margin-top:16px; border-color:rgba(245,158,11,0.4);">
-                <h3 style="color:#fcd34d;">Проблема двойного совпадения потребностей (Double Coincidence of Wants)</h3>
-                <p style="font-size:13.5px; color:#cbd5e1; margin-top:6px;">
-                    Если Анна проводит телесные практики и хочет попасть на разбор к Борису, а Борису сейчас не нужна телесная практика (ему нужна консультация по стратегии от Виктории), прямой бартер между Анной и Борисом невозможен. Введение расчётной единицы <b>Орф (Ӫ)</b> разрывает эту жёсткую парную сцепку: вы отдаёте ценность тому, кому она нужна сейчас, а получаете практику у любого другого участника или у самого клуба.
-                </p>
-            </div>
-
-            <div class="grid-4" id="exchangeStepsGrid">
-                <div class="inner-box step-card active-step" id="exStep0" onclick="setExchangeStep(0)" style="cursor:pointer;">
-                    <div class="mono" style="font-size:11.5px; color:#34d399;">Шаг 1 · Эмиссия</div>
-                    <h3 style="margin-top:4px;">Основатель → Анна</h3>
-                    <p style="font-size:12.5px; color:var(--text-muted); margin-top:6px;">
-                        Анна вступает в сообщество и получает стартовый пакет <b>+{welcome_bonus} Ӫ</b>. На счёте <code>ID-1 (Казна)</code> фиксируется обязательство основателя <b>-{welcome_bonus} Ӫ</b>.
-                    </p>
-                    <div class="mono" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:12px; color:#34d399;">
-                        Анна: +{welcome_bonus} Ӫ · Казна: -{welcome_bonus} Ӫ
-                    </div>
-                </div>
-
-                <div class="inner-box step-card" id="exStep1" onclick="setExchangeStep(1)" style="cursor:pointer;">
-                    <div class="mono" style="font-size:11.5px; color:#22d3ee;">Шаг 2 · Игромаркет А → Б</div>
-                    <h3 style="margin-top:4px;">Анна → Борис (/offer)</h3>
-                    <p style="font-size:12.5px; color:var(--text-muted); margin-top:6px;">
-                        Анна покупает у Бориса разбор на Игромаркете за <b>500 Ӫ</b>. Борису не нужно ничего брать у Анны взамен — он получает ликвидные орфы.
-                    </p>
-                    <div class="mono" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:12px; color:#22d3ee;">
-                        ВВП практик: +500 Ӫ
-                    </div>
-                </div>
-
-                <div class="inner-box step-card" id="exStep2" onclick="setExchangeStep(2)" style="cursor:pointer;">
-                    <div class="mono" style="font-size:11.5px; color:#818cf8;">Шаг 3 · Перевод Б → В</div>
-                    <h3 style="margin-top:4px;">Борис → Виктория (/send)</h3>
-                    <p style="font-size:12.5px; color:var(--text-muted); margin-top:6px;">
-                        Борис переводит полученные <b>500 Ӫ</b> Виктории за коуч-сессию (<code>/send @victoria 500</code>). Одни и те же 500 Ӫ создали уже 1000 Ӫ пользы!
-                    </p>
-                    <div class="mono" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:12px; color:#818cf8;">
-                        ВВП практик: +1000 Ӫ
-                    </div>
-                </div>
-
-                <div class="inner-box step-card" id="exStep3" onclick="setExchangeStep(3)" style="cursor:pointer;">
-                    <div class="mono" style="font-size:11.5px; color:#fbbf24;">Шаг 4 · Погашение долга</div>
-                    <h3 style="margin-top:4px;">Виктория → Клуб (ID-1)</h3>
-                    <p style="font-size:12.5px; color:var(--text-muted); margin-top:6px;">
-                        Виктория оплачивает клубную практику основателя за <b>500 Ӫ</b>. Орфы возвращаются на счёт <code>ID-1 (Казна)</code> и <b>гасят минус основателя</b>!
-                    </p>
-                    <div class="mono" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:12px; color:#fbbf24;">
-                        Долг Казны погашен на 500 Ӫ
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- 3. INTERACTIVE ZERO-SUM SANDBOX (SIGMA = 0) -->
-        <section id="zero-sum" class="card card-accent">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; padding-bottom:18px; border-bottom:1px solid var(--border);">
-                <div>
-                    <div class="kicker">Интерактивный тренажёр бухгалтерии сообщества</div>
-                    <h2>Трёхконтурная модель и закон сохранения баланса (Σ = 0)</h2>
-                    <p style="font-size:13.5px; color:var(--text-muted); margin-top:4px;">
-                        Нажимайте на кнопки операций и наблюдайте, как двигаются Орфы между Казной (ID-1), участниками и Общим Фондом (ID-0)
-                    </p>
-                </div>
-                <div style="display:flex; align-items:center; gap:10px;">
-                    <div class="inner-box mono" style="padding:8px 14px; font-size:13px;">
-                        Сумма всех счетов: <strong style="color:#34d399;" id="sigmaBadge">Σ = 0 Ӫ</strong>
-                    </div>
-                    <button type="button" class="action-btn" onclick="applyLedger('reset')">↺ Сбросить</button>
-                </div>
-            </div>
-
-            <div class="btn-row">
-                <button type="button" class="action-btn" onclick="applyLedger('welcome')">+{welcome_bonus} Ӫ Вступление новичка</button>
-                <button type="button" class="action-btn" onclick="applyLedger('p2p')" style="color:#67e8f9;">500 Ӫ Сделка на Игромаркете (А → Б)</button>
-                <button type="button" class="action-btn" onclick="applyLedger('demurrage')" style="color:#fcd34d;">-{demurrage_rate}% Ночной демерредж (→ @fund)</button>
-                <button type="button" class="action-btn" onclick="applyLedger('tag')" style="color:#6ee7b7;">+100 Ӫ Награда за #хэштег (Фонд → Автор)</button>
-                <button type="button" class="action-btn primary" onclick="applyLedger('event')">600 Ӫ Оплата клубного события (Гасит минус Казны)</button>
-            </div>
-
-            <div class="formula-bar">
-                <div>
-                    <div style="font-size:11.5px; color:var(--text-muted);">Последняя операция:</div>
-                    <div style="font-size:14px; font-weight:700;" id="lastActionTitle">Начальное состояние экосистемы (3 участника)</div>
-                </div>
-                <div class="mono" style="font-size:12.5px; color:#34d399; background:var(--bg-card); padding:6px 12px; border-radius:8px; border:1px solid var(--border);" id="lastActionFormula">
-                    Казна (-4500 Ӫ) + Участники (+4100 Ӫ) + Фонд (+400 Ӫ) = 0 Ӫ
-                </div>
-            </div>
-
-            <div class="grid-3">
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; color:#fda4af;">
-                        <span>🏛 Игровая Казна (ID-1)</span>
-                        <span class="mono">SUPER_ADMIN</span>
-                    </div>
-                    <div class="big-number" style="color:#fb7185;" id="valTreasury">-4 500 Ӫ</div>
-                    <p style="font-size:12.5px; color:var(--text-muted);">
-                        Отражает объём <b>встречных обязательств основателя</b> перед сообществом. При эмиссии уходит в минус; при оплате участниками клубных событий этот минус гасится.
-                    </p>
-                </div>
-
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; color:#67e8f9;">
-                        <span>👥 Балансы Участников</span>
-                        <span class="mono">Масса M</span>
-                    </div>
-                    <div class="big-number" style="color:#22d3ee;" id="valUsers">+4 100 Ӫ</div>
-                    <p style="font-size:12.5px; color:var(--text-muted);">
-                        Орфы на руках участников для покупок на Игромаркете (<code>/offer</code>), благодарностей (<code>/donate</code>, <code>/send</code>) и участия в событиях.
-                    </p>
-                    <div style="margin-top:12px; padding-top:8px; border-top:1px solid var(--border); display:flex; justify-content:space-between; font-size:12px;">
-                        <span style="color:var(--text-dim);">Оборот практик (ВВП):</span>
-                        <span class="mono" style="color:#67e8f9; font-weight:700;" id="valGdp">3 200 Ӫ (14 оп.)</span>
-                    </div>
-                </div>
-
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; color:#6ee7b7;">
-                        <span>🏦 Общий Фонд (ID-0)</span>
-                        <span class="mono">@fund</span>
-                    </div>
-                    <div class="big-number" style="color:#34d399;" id="valFund">+400 Ӫ</div>
-                    <p style="font-size:12.5px; color:var(--text-muted);">
-                        Общественный котёл племени, куда каждую ночь в <code>00:01 МСК</code> стекается {demurrage_rate}% демерреджа со всех неактивных балансов. Финансирует бонусы за посты с <code>#хэштегами</code>.
-                    </p>
-                </div>
-            </div>
-        </section>
-
-        <!-- 4. INTERACTIVE COURSE & LABORATORY CALCULATOR -->
-        <section id="calculator" class="card">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; padding-bottom:18px; border-bottom:1px solid var(--border);">
-                <div>
-                    <div class="kicker">Интерактивный калькулятор курса / Лаборатории</div>
-                    <h2>Сколько Орфов (Ӫ) нужно на курс с учётом демерреджа и как активность окупает участие</h2>
-                    <p style="font-size:13.5px; color:var(--text-muted); margin-top:4px;">
-                        Настройте количество эфиров, практик и дни недели: калькулятор рассчитает стартовый баланс для <b>100% пассивного участника</b> и покажет выгоду при обмене практиками
-                    </p>
-                </div>
-                <button type="button" class="action-btn" onclick="resetCourseCalc()">↺ Пример: 8 недель (4 эфира, 8 практик, 2 интервизии)</button>
-            </div>
-
-            <div class="grid-2" style="align-items:start;">
-                <!-- Left: Course Rows & Sliders -->
-                <div class="inner-box">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                        <h3 style="margin:0;">1. События программы и дни списания</h3>
-                        <button type="button" class="action-btn primary" style="padding:5px 10px; font-size:12px;" onclick="addCourseRow()">+ Добавить</button>
-                    </div>
-                    <div id="courseRowsContainer" style="display:flex; flex-direction:column; gap:8px;"></div>
-
-                    <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border); display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-                        <div>
-                            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
-                                <span>Демерредж в день:</span>
-                                <strong class="mono" style="color:#22d3ee;" id="lblCourseRate">1.0%</strong>
-                            </div>
-                            <input type="range" id="inpCourseRate" min="0" max="3" step="0.1" value="1.0" oninput="recalcCourse()">
-                        </div>
-                        <div>
-                            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
-                                <span>Длительность:</span>
-                                <strong class="mono" style="color:#fbbf24;" id="lblCourseWeeks">8 нед. (56 дн.)</strong>
-                            </div>
-                            <input type="range" id="inpCourseWeeks" min="1" max="16" step="1" value="8" oninput="recalcCourse()">
-                        </div>
-                    </div>
-
-                    <!-- Active participant bonus slider -->
-                    <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
-                        <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
-                            <span>💡 Активность участника (бонусы и практики в неделю):</span>
-                            <strong class="mono" style="color:#34d399;" id="lblWeeklyEarned">0 Ӫ / нед. (Пассивный)</strong>
-                        </div>
-                        <input type="range" id="inpWeeklyEarned" min="0" max="1500" step="100" value="0" oninput="recalcCourse()">
-                        <div style="font-size:11.5px; color:var(--text-dim); margin-top:4px;">
-                            Передвиньте ползунок вправо, чтобы увидеть, сколько орфов останется у участника к концу курса, если он делится отчётами по <code>#хэштегам</code> или продаёт практики на Игромаркете.
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Right: Results -->
+            <div class="persona-result">
                 <div style="display:flex; flex-direction:column; gap:14px;">
-                    <div class="inner-box" style="border-color:var(--border-accent); background:linear-gradient(145deg, rgba(6,78,59,0.28), #090d16);">
-                        <div style="font-size:12px; color:#6ee7b7; font-weight:600;">Необходимый стартовый баланс (для 100% пассивного участника)</div>
-                        <div style="display:flex; align-items:baseline; gap:12px; margin:8px 0;">
-                            <div class="big-number" style="font-size:38px; color:#34d399; margin:0;" id="resRequiredOrfs">13 923 Ӫ</div>
-                            <div class="mono" style="font-size:12px; color:var(--text-muted);">пакет: <strong style="color:#fff;" id="resRoundedOrfs">14 000 Ӫ</strong></div>
-                        </div>
-                        <p style="font-size:12.5px; color:#cbd5e1;" id="resSummaryText">
-                            Даже если участник не совершит ни одного обмена, этого стартового баланса хватит на оплату всех событий курса с учётом ежедневного демерреджа.
-                        </p>
-
-                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
-                            <div style="background:var(--bg-card); padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
-                                <div style="font-size:11px; color:var(--text-muted);">Номинал событий (в Казну ID-1)</div>
-                                <div class="mono" style="font-size:17px; font-weight:800; color:#fff; margin-top:2px;" id="resNominalCost">10 000 Ӫ</div>
-                            </div>
-                            <div style="background:var(--bg-card); padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
-                                <div style="font-size:11px; color:var(--text-muted);">Демерредж за курс (в @fund)</div>
-                                <div class="mono" style="font-size:17px; font-weight:800; color:#22d3ee; margin-top:2px;" id="resDemurrageCost">+3 923 Ӫ</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="inner-box" style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
-                        <div>
-                            <div style="font-size:12.5px; font-weight:700; color:#a5b4fc;">💳 С учётом разового «Кредита доверия» на финальном событии</div>
-                            <div style="font-size:11.5px; color:var(--text-muted);">Если на последнем событии нажать кнопку «Взять кредит доверия» (овердрафт на 1 встречу)</div>
-                        </div>
-                        <div class="mono" style="font-size:18px; font-weight:800; color:#a5b4fc; white-space:nowrap;" id="resGraceOrfs">12 184 Ӫ</div>
-                    </div>
-
-                    <div class="inner-box" id="activeResultBox" style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
-                        <div>
-                            <div style="font-size:12.5px; font-weight:700; color:#6ee7b7;">🚀 Остаток к концу курса с учётом вашей активности</div>
-                            <div style="font-size:11.5px; color:var(--text-muted);" id="activeResultDesc">При заработке 0 Ӫ/нед. на практиках и хэштегах</div>
-                        </div>
-                        <div class="mono" style="font-size:18px; font-weight:800; color:#34d399; white-space:nowrap;" id="resActiveFinal">0 Ӫ</div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Weekly Table -->
-            <div style="margin-top:20px; overflow-x:auto; border:1px solid var(--border); border-radius:12px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Неделя</th>
-                            <th class="text-right">Баланс на начало</th>
-                            <th class="text-right">Демерредж (→ @fund)</th>
-                            <th class="text-right">Оплата событий</th>
-                            <th>Расписание по дням недели</th>
-                            <th class="text-right">Остаток на конец</th>
-                        </tr>
-                    </thead>
-                    <tbody id="weeklyTableBody" class="mono"></tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- 5. DEMURRAGE DECAY CURVE & HISTORICAL CONTEXT -->
-        <section id="demurrage" class="grid-2">
-            <div class="card">
-                <div class="kicker">Симулятор хранения орфов без движения</div>
-                <h2>Кривая демерреджа по дням</h2>
-                <p style="font-size:13px; color:var(--text-muted); margin-top:4px;">
-                    Посмотрите, как тает баланс, если просто держать орфы на счёте без участия в событиях и обменах:
-                </p>
-
-                <div style="margin-top:16px; display:flex; flex-direction:column; gap:12px;">
-                    <div>
-                        <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:4px;">
-                            <span>Стартовый баланс без движения:</span>
-                            <strong class="mono" style="color:#34d399;" id="lblSimInit">{welcome_bonus} Ӫ</strong>
-                        </div>
-                        <input type="range" id="inpSimInit" min="100" max="15000" step="100" value="{welcome_bonus}" oninput="runDecaySim()">
-                    </div>
-                    <div>
-                        <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:4px;">
-                            <span>Период простоя (дней):</span>
-                            <strong class="mono" style="color:#22d3ee;" id="lblSimDays">60 дней</strong>
-                        </div>
-                        <input type="range" id="inpSimDays" min="7" max="120" step="1" value="60" oninput="runDecaySim()">
+                    <h3 style="font-size:21px; font-weight:800;" id="pTitle">
+                        Стартового пакета спокойно хватает на все встречи курса
+                    </h3>
+                    <p style="font-size:15.5px; color:var(--text-secondary);" id="pDesc">
+                        Стоимость программ в клубе изначально рассчитана с запасом на ежедневный {rate_str}%. Даже если вы не проводите своих консультаций и не пишете постов, вашего стартового баланса хватит от первой до последней недели.
+                    </p>
+                    <div style="padding:14px 18px; border-radius:14px; background:var(--bg-card); border:1px solid var(--border); font-size:14.5px; color:var(--text-secondary);" id="pTip">
+                        💡 <b>Страховка на крайний случай:</b> если на самой последней встрече вам немного не хватит орфов, в боте есть кнопка <b>«💳 Взять кредит доверия»</b> — она позволит один раз оплатить эфир в минус и сразу получить ссылку.
                     </div>
                 </div>
 
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px;">
-                    <div class="inner-box" style="padding:14px;">
-                        <div style="font-size:11.5px; color:var(--text-muted);">Останется на счёте</div>
-                        <div class="mono" style="font-size:22px; font-weight:800; color:#fff; margin-top:4px;" id="simFinalBal">818 Ӫ</div>
-                    </div>
-                    <div class="inner-box" style="padding:14px;">
-                        <div style="font-size:11.5px; color:var(--text-muted);">Перейдёт в Общий Фонд @fund</div>
-                        <div class="mono" style="font-size:22px; font-weight:800; color:#34d399; margin-top:4px;" id="simFundCut">+682 Ӫ</div>
-                    </div>
-                </div>
-
-                <div style="margin-top:16px; background:var(--bg-inner); border:1px solid var(--border); border-radius:12px; padding:14px;">
-                    <svg id="decaySvg" viewBox="0 0 400 130" style="width:100%; height:130px; overflow:visible;"></svg>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="kicker">Философия и механики сообщества</div>
-                <h2>Сильвио Гезелль, эксперимент в Вёргле и механики бота</h2>
-                <div style="margin-top:14px; display:flex; flex-direction:column; gap:12px; font-size:13.5px; color:#cbd5e1;">
-                    <div class="inner-box" style="padding:16px;">
-                        <strong style="color:#fcd34d;">⚓ Почему «Демерредж»?</strong>
-                        <p style="margin-top:4px; font-size:13px; color:var(--text-muted);">
-                            В морском деле и яхтинге <i>démurrage</i> — это плата за простой судна в порту сверх нормы. Пока корабль плывёт и везёт груз — он создаёт ценность; когда стоит у причала как склад — он блокирует порт. В 1932 году в австрийском городе <b>Вёргль</b> ввели местные билеты с демерреджем 1%: скорость обращения выросла в 12–14 раз, жители построили мост, дороги и победили безработицу.
-                        </p>
-                    </div>
-                    <div class="inner-box" style="padding:16px;">
-                        <strong style="color:#6ee7b7;">💝 Благодарности под постами (<code>/donate</code> или <code>#донат</code>)</strong>
-                        <p style="margin-top:4px; font-size:13px; color:var(--text-muted);">
-                            Добавьте тег <code>#донат</code> или <code>/donate</code> в свой полезный пост в группе — бот автоматически прикрепит кнопку <b>«💝 Поблагодарить / Поддержать Ӫ»</b> с живым списком всех участников, поддержавших автора.
-                        </p>
-                    </div>
-                    <div class="inner-box" style="padding:16px;">
-                        <strong style="color:#67e8f9;">💳 Разовый кредит доверия и два тарифа событий</strong>
-                        <p style="margin-top:4px; font-size:13px; color:var(--text-muted);">
-                            У каждого события есть льготный тариф для подписчиков направления и разовый билет для гостей. А если перед началом эфира немного не хватило орфов, кнопка <b>«💳 Взять кредит доверия»</b> позволяет один раз уйти в минус и сразу получить ссылку на встречу.
-                        </p>
+                <div class="result-highlight">
+                    <div style="font-size:13.5px; color:var(--text-muted);" id="pMetricLabel">Доступно встреч программы</div>
+                    <div class="result-big" id="pMetricVal">100% эфиров</div>
+                    <div style="font-size:14px; color:var(--text-secondary);" id="pMetricSub">
+                        Хватает на все 8 недель без доплат и обязательных обменов
                     </div>
                 </div>
             </div>
         </section>
+
+        <!-- 5. INTERACTIVE CIRCLE OF ORFS (Where does the 1% go?) -->
+        <section id="circle" class="section card">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+                <div>
+                    <h2 class="section-title">Попробуйте сами: круговорот орфов в клубе</h2>
+                    <p class="section-subtitle" style="margin-bottom:0;">
+                        Нажимайте на события из жизни сообщества и смотрите, как орфы перетекают между участниками и Общей копилкой:
+                    </p>
+                </div>
+                <button type="button" class="btn" onclick="simCircle('reset')" style="font-size:13.5px; padding:8px 14px;">↺ Сбросить</button>
+            </div>
+
+            <div class="sandbox-actions">
+                <button type="button" class="btn" onclick="simCircle('night')">🌙 Наступила ночь ({rate_str}% со спящих кошельков → в Копилку)</button>
+                <button type="button" class="btn" onclick="simCircle('post')">✍️ Участник написал отчёт (+100 Ӫ из Копилки)</button>
+                <button type="button" class="btn" onclick="simCircle('practice')">🤝 Сделка на Игромаркете (500 Ӫ от участника к участнику)</button>
+                <button type="button" class="btn btn-emerald" onclick="simCircle('stream')">🎙 Запись на клубный эфир (600 Ӫ)</button>
+            </div>
+
+            <div class="live-toast" id="circleToast">
+                👆 Нажмите любую кнопку выше — например, <b>«Наступила ночь»</b>, чтобы увидеть, куда уходит ночной {rate_str}% за простой.
+            </div>
+
+            <div class="buckets-grid">
+                <div class="bucket-card">
+                    <div style="font-size:14px; color:#38bdf8; font-weight:600;">👛 Кошельки участников</div>
+                    <div class="bucket-val" style="color:#38bdf8;" id="bUsers">4 100 Ӫ</div>
+                    <p style="font-size:14px; color:var(--text-muted);">
+                        Орфы на руках у людей. Когда вы покупаете практику у другого участника, общая сумма здесь не меняется — орфы просто переходят из рук в руки.
+                    </p>
+                </div>
+
+                <div class="bucket-card">
+                    <div style="font-size:14px; color:#34d399; font-weight:600;">🍯 Общая копилка клуба</div>
+                    <div class="bucket-val" style="color:#34d399;" id="bFund">400 Ӫ</div>
+                    <p style="font-size:14px; color:var(--text-muted);">
+                        Сюда каждую ночь стекается {rate_str}% со спящих балансов, а днём отсюда автоматически выплачиваются бонусы авторам полезных постов.
+                    </p>
+                </div>
+
+                <div class="bucket-card">
+                    <div style="font-size:14px; color:#fbbf24; font-weight:600;">⚡ Польза и обмен опытом</div>
+                    <div class="bucket-val" style="color:#fbbf24;" id="bBenefit">3 200 Ӫ</div>
+                    <p style="font-size:14px; color:var(--text-muted);">
+                        На какую сумму участники уже провели друг другу практик, консультаций и клубных встреч.
+                    </p>
+                </div>
+            </div>
+        </section>
+
+        <!-- 6. THREE SIMPLE STEPS TO START IN THE BOT -->
+        <section class="section card" style="text-align:center;">
+            <h2 class="section-title">Три простых действия в нашем боте</h2>
+            <p class="section-subtitle">
+                Никаких сложных команд учить не нужно — всё основное работает по кнопкам:
+            </p>
+
+            <div class="pillars-grid" style="text-align:left; margin-bottom:28px;">
+                <div class="bucket-card">
+                    <div style="font-size:22px; margin-bottom:8px;">💝</div>
+                    <h3 style="font-size:17px; margin-bottom:6px;">Поблагодарить за пост</h3>
+                    <p style="font-size:14.5px; color:var(--text-secondary);">
+                        Понравился чей-то разбор или инсайт в группе? Нажмите кнопку <b>«💝 Поблагодарить Ӫ»</b> прямо под постом автора.
+                    </p>
+                </div>
+                <div class="bucket-card">
+                    <div style="font-size:22px; margin-bottom:8px;">🛍</div>
+                    <h3 style="font-size:17px; margin-bottom:6px;">Выставить свою практику</h3>
+                    <p style="font-size:14.5px; color:var(--text-secondary);">
+                        Откройте в боте <b>«🏠 Главное меню» → «Игромаркет»</b> и за минуту опубликуйте свою консультацию, разбор или услугу.
+                    </p>
+                </div>
+                <div class="bucket-card">
+                    <div style="font-size:22px; margin-bottom:8px;">📅</div>
+                    <h3 style="font-size:17px; margin-bottom:6px;">Записаться на встречу</h3>
+                    <p style="font-size:14.5px; color:var(--text-secondary);">
+                        В разделе <b>«События»</b> выберите интересный эфир или практику — бот сам пришлёт напоминание и ссылку перед началом.
+                    </p>
+                </div>
+            </div>
+
+            <a href="{bot_url}" target="_blank" rel="noopener" class="cta-btn" style="font-size:16px; padding:14px 28px;">
+                Перейти в {bot_label}
+            </a>
+        </section>
+
+        <!-- 7. COLLAPSIBLE CALCULATOR FOR COURSE ORGANIZERS -->
+        <details class="organizer-box">
+            <summary>
+                <span>🧮 Калькулятор расчёта курса для организаторов и ведущих Лабораторий</span>
+                <span style="color:#34d399; font-size:14px;">Развернуть ▾</span>
+            </summary>
+            <div style="margin-top:20px; padding-top:20px; border-top:1px solid var(--border); display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">
+                <div>
+                    <p style="font-size:14px; color:var(--text-secondary); margin-bottom:12px;">
+                        Быстрый расчёт стартового баланса для 100% пассивного участника по дням недели (по умолчанию: 4 эфира по Сб, 8 практик по Пн, 2 интервизии по Чт):
+                    </p>
+                    <div id="orgRows" style="display:flex; flex-direction:column; gap:8px;"></div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px;">
+                        <label style="font-size:13px; color:var(--text-muted);">
+                            Демерредж (% в день):
+                            <input type="number" id="orgRate" value="{rate_str}" min="0" max="5" step="0.1" oninput="calcOrg()" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; background:var(--bg-page); border:1px solid var(--border); color:#fff;">
+                        </label>
+                        <label style="font-size:13px; color:var(--text-muted);">
+                            Длительность (недель):
+                            <input type="number" id="orgWeeks" value="8" min="1" max="24" step="1" oninput="calcOrg()" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; background:var(--bg-page); border:1px solid var(--border); color:#fff;">
+                        </label>
+                    </div>
+                </div>
+                <div class="result-highlight" style="display:flex; flex-direction:column; justify-content:center;">
+                    <div style="font-size:13px; color:var(--text-muted);">Нужно орфов на старте (100% пассивный участник):</div>
+                    <div class="result-big" id="orgReqOrfs">13 923 Ӫ</div>
+                    <div style="font-size:13.5px; color:var(--text-secondary);" id="orgBreakdown">
+                        Номинал встреч: 10 000 Ӫ · Демерредж в копилку за 8 нед.: +3 923 Ӫ
+                    </div>
+                </div>
+            </div>
+        </details>
     </main>
 
     <footer>
         <div class="container">
-            Игровая экономика Орфов (<span class="mono" style="color:#34d399;">Ӫ</span>) и Игромаркет практик · Замкнутый контур Σ = 0 · <a href="{bot_url}" style="color:#34d399;">{bot_label}</a>
+            <p>Орфы (Ӫ) — условная игровая единица учёта внутри сообщества для поддержания баланса и обмена опытом (не является платёжным средством или ЦФА).</p>
         </div>
     </footer>
 
     <script>
-        // 1. Non-linear exchange stepper
-        let currentExStep = 0;
-        function setExchangeStep(idx) {{
-            currentExStep = idx;
+        // 1. Story Stepper
+        const storyCaptions = [
+            "<b>Шаг 1 из 4:</b> Анна пришла в клуб и получила стартовые {safe_bonus} Ӫ — она может сразу записаться на практику к любому участнику.",
+            "<b>Шаг 2 из 4:</b> Анна перевела 500 Ӫ Борису за телесную практику. Борису не нужно искать, что взять у Анны взамен — он получил универсальные орфы.",
+            "<b>Шаг 3 из 4:</b> Борис потратил полученные 500 Ӫ на консультацию у Виктории. Одни и те же 500 Ӫ уже помогли двум участникам клуба!",
+            "<b>Шаг 4 из 4:</b> Виктория записалась за 500 Ӫ на клубный эфир. Все трое получили нужный им опыт без единого прямого бартера!"
+        ];
+        let storyIdx = 0;
+        function selectStory(idx) {{
+            storyIdx = idx;
             for (let i = 0; i < 4; i++) {{
-                const el = document.getElementById('exStep' + i);
-                if (el) {{
-                    if (i === idx) el.classList.add('active-step');
-                    else el.classList.remove('active-step');
-                }}
+                const c = document.getElementById('storyCard' + i);
+                if (c) c.className = 'person-card' + (i === idx ? ' active' : '');
             }}
+            document.getElementById('storyCaption').innerHTML = storyCaptions[idx];
         }}
-        function nextExchangeStep() {{
-            setExchangeStep((currentExStep + 1) % 4);
-        }}
-        function toggleBarterInfo() {{
-            const box = document.getElementById('barterInfoBox');
-            if (!box) return;
-            box.style.display = box.style.display === 'none' ? 'block' : 'none';
+        function advanceStory() {{
+            selectStory((storyIdx + 1) % 4);
         }}
 
-        // 2. Zero-Sum Ledger Simulator (Sigma = 0)
-        const WELCOME_BONUS = {int(float(welcome_bonus)) if str(welcome_bonus).replace('.','',1).isdigit() else 1500};
-        const DEMURRAGE_RATE = {float(demurrage_rate) if str(demurrage_rate).replace('.','',1).isdigit() else 1.0};
-        let ledger = {{
-            treasury: -4500,
-            users: 4100,
-            fund: 400,
-            gdp: 3200,
-            tx: 14,
-            title: 'Начальное состояние экосистемы (3 участника)',
-            formula: 'Казна (-4500 Ӫ) + Участники (+4100 Ӫ) + Фонд (+400 Ӫ) = 0 Ӫ'
-        }};
-
-        function fmtNum(n) {{
-            return Math.round(n).toLocaleString('ru-RU');
-        }}
-
-        function applyLedger(action) {{
-            if (action === 'reset') {{
-                ledger = {{
-                    treasury: -4500,
-                    users: 4100,
-                    fund: 400,
-                    gdp: 3200,
-                    tx: 14,
-                    title: 'Начальное состояние экосистемы (3 участника)',
-                    formula: 'Казна (-4500 Ӫ) + Участники (+4100 Ӫ) + Фонд (+400 Ӫ) = 0 Ӫ'
-                }};
-            }} else if (action === 'welcome') {{
-                const fromFund = Math.min(Math.max(0, ledger.fund), WELCOME_BONUS);
-                const fromTreasury = WELCOME_BONUS - fromFund;
-                ledger.fund -= fromFund;
-                ledger.treasury -= fromTreasury;
-                ledger.users += WELCOME_BONUS;
-                ledger.tx += 1;
-                ledger.title = 'Вступление участника (+' + fmtNum(WELCOME_BONUS) + ' Ӫ Welcome-бонус в режиме Stepwise)';
-                ledger.formula = (fromFund > 0
-                    ? 'Фонд (-' + fmtNum(fromFund) + ' Ӫ) и Казна (-' + fmtNum(fromTreasury) + ' Ӫ)'
-                    : 'Казна ID-1 (-' + fmtNum(WELCOME_BONUS) + ' Ӫ)') + ' → Участник (+' + fmtNum(WELCOME_BONUS) + ' Ӫ) · Σ = 0';
-            }} else if (action === 'p2p') {{
-                ledger.gdp += 500;
-                ledger.tx += 1;
-                ledger.title = 'Обмен практиками на Игромаркете (500 Ӫ от Участника А к Участнику Б)';
-                ledger.formula = 'Участник А (-500 Ӫ) → Участник Б (+500 Ӫ) · ВВП +500 Ӫ · Σ = 0';
-            }} else if (action === 'demurrage') {{
-                const cut = ledger.users > 0 ? Math.min(ledger.users, Math.max(1, Math.round(ledger.users * (DEMURRAGE_RATE / 100)))) : 0;
-                ledger.users -= cut;
-                ledger.fund += cut;
-                ledger.tx += 1;
-                ledger.title = 'Ночной демерредж ' + DEMURRAGE_RATE + '% (-' + fmtNum(cut) + ' Ӫ перетекли в Общий Фонд @fund)';
-                ledger.formula = 'Участники (-' + fmtNum(cut) + ' Ӫ) → Общий Фонд ID-0 (+' + fmtNum(cut) + ' Ӫ) · Σ = 0';
-            }} else if (action === 'tag') {{
-                const reward = 100;
-                const fromFund = Math.min(Math.max(0, ledger.fund), reward);
-                const fromTreasury = reward - fromFund;
-                ledger.fund -= fromFund;
-                ledger.treasury -= fromTreasury;
-                ledger.users += reward;
-                ledger.tx += 1;
-                ledger.title = 'Награда за полезный пост с #хэштегом (+100 Ӫ автору)';
-                ledger.formula = 'Общий Фонд/Казна (-100 Ӫ) → Автор поста (+100 Ӫ) · Σ = 0';
-            }} else if (action === 'event') {{
-                const fee = Math.min(ledger.users, 600);
-                if (fee > 0) {{
-                    ledger.users -= fee;
-                    ledger.treasury += fee;
-                    ledger.gdp += fee;
-                    ledger.tx += 1;
-                    ledger.title = 'Оплата клубного события (' + fmtNum(fee) + ' Ӫ гасят минус Игровой Казны ID-1)';
-                    ledger.formula = 'Участники (-' + fmtNum(fee) + ' Ӫ) → Казна ID-1 (+' + fmtNum(fee) + ' Ӫ, погашение долга) · Σ = 0';
-                }}
+        // 2. Personal Benefit Selector (3 Personas)
+        const personas = [
+            {{
+                title: "Стартового пакета спокойно хватает на все встречи курса",
+                desc: "Стоимость программ в клубе изначально рассчитана с запасом на ежедневный {rate_str}%. Даже если вы не проводите своих консультаций и не пишете постов, вашего стартового баланса хватит от первой до последней недели.",
+                tip: "💡 <b>Страховка на крайний случай:</b> если на самой последней встрече вам немного не хватит орфов, в боте есть кнопка <b>«💳 Взять кредит доверия»</b> — она позволит один раз оплатить эфир в минус и сразу получить ссылку.",
+                label: "Доступно встреч программы",
+                val: "100% эфиров",
+                sub: "Хватает на все 8 недель без доплат и обязательных обменов"
+            }},
+            {{
+                title: "Вы возвращаете себе ночной 1% бонусами из Общей копилки",
+                desc: "За каждый содержательный отчёт или пост с хэштегом после практики бот автоматически начисляет вам орфы из Общей копилки клуба. Так чужой простой превращается в вашу поддержку.",
+                tip: "💡 <b>Приятный бонус:</b> под любым вашим полезным постом с тегом <b>#донат</b> появляется кнопка «💝 Поблагодарить Ӫ», через которую другие участники могут отправить вам орфы в один клик.",
+                label: "Останется в запасе к концу курса",
+                val: "+1 200 Ӫ",
+                sub: "Все встречи пройдены + остался запас орфов на будущее"
+            }},
+            {{
+                title: "Вы полностью окупаете участие и зарабатываете на новые программы",
+                desc: "Выставив свою консультацию, разбор или практику на Игромаркете всего за 500 Ӫ и проводя по одной встрече в неделю, вы получаете приток орфов, который с лихвой перекрывает любые списания.",
+                tip: "💡 <b>Сила нелинейного обмена:</b> к вам приходят участники со всего клуба, а заработанные орфы вы тратите на свои любимые эфиры и практики других мастеров.",
+                label: "Чистый плюс к концу курса",
+                val: "+3 500 Ӫ",
+                sub: "Все 14 встреч курса оплачены + 3 500 Ӫ заработано сверху"
             }}
-            const sigma = ledger.treasury + ledger.users + ledger.fund;
-            document.getElementById('sigmaBadge').textContent = 'Σ = ' + fmtNum(sigma) + ' Ӫ';
-            document.getElementById('valTreasury').textContent = (ledger.treasury > 0 ? '+' : '') + fmtNum(ledger.treasury) + ' Ӫ';
-            document.getElementById('valUsers').textContent = '+' + fmtNum(ledger.users) + ' Ӫ';
-            document.getElementById('valFund').textContent = '+' + fmtNum(ledger.fund) + ' Ӫ';
-            document.getElementById('valGdp').textContent = fmtNum(ledger.gdp) + ' Ӫ (' + ledger.tx + ' оп.)';
-            document.getElementById('lastActionTitle').textContent = ledger.title;
-            document.getElementById('lastActionFormula').textContent = ledger.formula;
+        ];
+        function selectPersona(idx) {{
+            for (let i = 0; i < 3; i++) {{
+                const t = document.getElementById('pTab' + i);
+                if (t) t.className = 'persona-tab' + (i === idx ? ' active' : '');
+            }}
+            const p = personas[idx];
+            document.getElementById('pTitle').textContent = p.title;
+            document.getElementById('pDesc').textContent = p.desc;
+            document.getElementById('pTip').innerHTML = p.tip;
+            document.getElementById('pMetricLabel').textContent = p.label;
+            document.getElementById('pMetricVal').textContent = p.val;
+            document.getElementById('pMetricSub').textContent = p.sub;
         }}
 
-        // 3. Interactive Course Calculator with Weekday Dropdowns
-        const WEEKDAYS = [
-            {{ value: 1, short: 'Пн', label: 'Пн — Понедельник' }},
-            {{ value: 2, short: 'Вт', label: 'Вт — Вторник' }},
-            {{ value: 3, short: 'Ср', label: 'Ср — Среда' }},
-            {{ value: 4, short: 'Чт', label: 'Чт — Четверг' }},
-            {{ value: 5, short: 'Пт', label: 'Пт — Пятница' }},
-            {{ value: 6, short: 'Сб', label: 'Сб — Суббота' }},
-            {{ value: 7, short: 'Вс', label: 'Вс — Воскресенье' }}
-        ];
+        // 3. Circle of Orfs Sandbox
+        const RATE = {safe_rate};
+        let circle = {{ users: 4100, fund: 400, benefit: 3200 }};
+        function fmt(n) {{ return Math.round(n).toLocaleString('ru-RU'); }}
+        function simCircle(act) {{
+            let msg = "";
+            if (act === 'reset') {{
+                circle = {{ users: 4100, fund: 400, benefit: 3200 }};
+                msg = "🔄 Значения сброшены к начальному примеру.";
+            }} else if (act === 'night') {{
+                const cut = circle.users > 0 ? Math.min(circle.users, Math.max(1, Math.round(circle.users * (RATE / 100)))) : 0;
+                circle.users -= cut;
+                circle.fund += cut;
+                msg = "🌙 <b>Наступила ночь:</b> " + fmt(cut) + " Ӫ (" + RATE + "% со спящих кошельков) перешли в <b>Общую копилку клуба</b>. Они не сгорели — завтра они достанутся авторам полезных постов!";
+            }} else if (act === 'post') {{
+                const bonus = 100;
+                const fromFund = Math.min(circle.fund, bonus);
+                circle.fund -= fromFund;
+                circle.users += bonus;
+                msg = "✍️ <b>Полезный отчёт в чате:</b> участник поделился инсайтами после практики и получил <b>+100 Ӫ</b> из Общей копилки!";
+            }} else if (act === 'practice') {{
+                circle.benefit += 500;
+                msg = "🤝 <b>Обмен на Игромаркете:</b> один участник провёл практику для другого за <b>500 Ӫ</b> (комиссия 0%). Общая польза в клубе выросла на +500 Ӫ!";
+            }} else if (act === 'stream') {{
+                const fee = Math.min(circle.users, 600);
+                circle.users -= fee;
+                circle.benefit += fee;
+                msg = "🎙 <b>Клубный эфир:</b> участники записались на встречу за <b>" + fmt(fee) + " Ӫ</b> и получили ссылку на эфир.";
+            }}
+            document.getElementById('bUsers').textContent = fmt(circle.users) + " Ӫ";
+            document.getElementById('bFund').textContent = fmt(circle.fund) + " Ӫ";
+            document.getElementById('bBenefit').textContent = fmt(circle.benefit) + " Ӫ";
+            document.getElementById('circleToast').innerHTML = msg;
+        }}
 
-        let courseItems = [
-            {{ id: 1, name: 'Эфиры', count: 4, cost: 1000, weekday: 6 }},
-            {{ id: 2, name: 'Практики', count: 8, cost: 500, weekday: 1 }},
-            {{ id: 3, name: 'Интервизии', count: 2, cost: 1000, weekday: 4 }}
+        // 4. Compact Organizer Course Calculator (inside <details>)
+        let orgItems = [
+            {{ name: 'Эфиры (Сб)', count: 4, cost: 1000, wd: 6 }},
+            {{ name: 'Практики (Пн)', count: 8, cost: 500, wd: 1 }},
+            {{ name: 'Интервизии (Чт)', count: 2, cost: 1000, wd: 4 }}
         ];
-
-        function renderCourseRows() {{
-            const container = document.getElementById('courseRowsContainer');
-            container.innerHTML = '';
-            courseItems.forEach((item) => {{
-                const row = document.createElement('div');
-                row.style.cssText = 'display:grid; grid-template-columns: 1.4fr 1.2fr 65px 85px auto; gap:6px; align-items:center; background:var(--bg-card); padding:8px; border-radius:10px; border:1px solid var(--border);';
-                const opts = WEEKDAYS.map(w => '<option value="' + w.value + '"' + (w.value === item.weekday ? ' selected' : '') + '>' + w.label + '</option>').join('');
-                row.innerHTML =
-                    '<input type="text" value="' + item.name + '" onchange="updateCourseItem(' + item.id + ', \\'name\\', this.value)" style="width:100%;">' +
-                    '<select onchange="updateCourseItem(' + item.id + ', \\'weekday\\', Number(this.value))" style="width:100%; color:#67e8f9;">' + opts + '</select>' +
-                    '<input type="number" min="0" max="100" value="' + item.count + '" oninput="updateCourseItem(' + item.id + ', \\'count\\', Number(this.value))" style="width:100%; text-align:center;" title="Количество">' +
-                    '<input type="number" min="0" step="100" value="' + item.cost + '" oninput="updateCourseItem(' + item.id + ', \\'cost\\', Number(this.value))" style="width:100%; text-align:center; color:#6ee7b7;" title="Цена в Орфах">' +
-                    '<button type="button" onclick="removeCourseRow(' + item.id + ')" style="background:none; border:none; color:#64748b; cursor:pointer; padding:4px; font-size:14px;" title="Удалить">✕</button>';
-                container.appendChild(row);
+        function renderOrgRows() {{
+            const box = document.getElementById('orgRows');
+            box.innerHTML = '';
+            orgItems.forEach((it, idx) => {{
+                const r = document.createElement('div');
+                r.style.cssText = 'display:grid; grid-template-columns:1.4fr 70px 90px; gap:8px; align-items:center;';
+                r.innerHTML =
+                    '<span style="font-size:13.5px; color:#cbd5e1;">' + it.name + '</span>' +
+                    '<input type="number" min="0" max="50" value="' + it.count + '" oninput="orgItems[' + idx + '].count=Number(this.value);calcOrg()" style="padding:6px; border-radius:8px; background:var(--bg-page); border:1px solid var(--border); color:#fff; text-align:center;">' +
+                    '<input type="number" min="0" step="100" value="' + it.cost + '" oninput="orgItems[' + idx + '].cost=Number(this.value);calcOrg()" style="padding:6px; border-radius:8px; background:var(--bg-page); border:1px solid var(--border); color:#34d399; text-align:center;">';
+                box.appendChild(r);
             }});
         }}
-
-        function updateCourseItem(id, field, val) {{
-            courseItems = courseItems.map(it => it.id === id ? Object.assign({{}}, it, {{ [field]: val }}) : it);
-            recalcCourse();
-        }}
-        function addCourseRow() {{
-            courseItems.push({{ id: Date.now(), name: 'Разбор / Практика', count: 2, cost: 500, weekday: 3 }});
-            renderCourseRows();
-            recalcCourse();
-        }}
-        function removeCourseRow(id) {{
-            if (courseItems.length <= 1) return;
-            courseItems = courseItems.filter(it => it.id !== id);
-            renderCourseRows();
-            recalcCourse();
-        }}
-        function resetCourseCalc() {{
-            courseItems = [
-                {{ id: 1, name: 'Эфиры', count: 4, cost: 1000, weekday: 6 }},
-                {{ id: 2, name: 'Практики', count: 8, cost: 500, weekday: 1 }},
-                {{ id: 3, name: 'Интервизии', count: 2, cost: 1000, weekday: 4 }}
-            ];
-            document.getElementById('inpCourseRate').value = '1.0';
-            document.getElementById('inpCourseWeeks').value = '8';
-            document.getElementById('inpWeeklyEarned').value = '0';
-            renderCourseRows();
-            recalcCourse();
-        }}
-
-        function getEventDay(idx1, count, weeks, weekday) {{
-            const targetWeek = Math.min(weeks, Math.max(1, Math.round((idx1 * weeks) / Math.max(1, count))));
-            return Math.min(weeks * 7, Math.max(1, (targetWeek - 1) * 7 + weekday));
-        }}
-
-        function simulateCourse(initBal, dayMap, ratePct, totalDays, weeklyEarned) {{
-            let bal = Math.round(initBal);
-            let minBal = bal;
-            let totalDem = 0;
-            const rate = ratePct / 100;
-            const days = [];
-            for (let d = 1; d <= totalDays; d++) {{
-                const startBal = bal;
-                let cut = 0;
-                if (bal > 0 && rate > 0) {{
-                    cut = Math.min(bal, Math.max(1, Math.round(bal * rate)));
-                    bal -= cut;
-                    totalDem += cut;
-                }}
-                if (weeklyEarned > 0 && d % 7 === 4) {{
-                    bal += weeklyEarned;
-                }}
-                const ev = dayMap.get(d);
-                const evCost = ev ? ev.cost : 0;
-                const evLabels = ev ? ev.labels : [];
-                bal -= evCost;
-                if (bal < minBal) minBal = bal;
-                days.push({{
-                    day: d,
-                    week: Math.ceil(d / 7),
-                    weekday: ((d - 1) % 7) + 1,
-                    startBal,
-                    cut,
-                    evCost,
-                    evLabels,
-                    endBal: bal
-                }});
-            }}
-            return {{ ok: minBal >= 0, minBal, totalDem, finalBal: bal, days }};
-        }}
-
-        function recalcCourse() {{
-            const ratePct = Number(document.getElementById('inpCourseRate').value) || 0;
-            const weeks = Number(document.getElementById('inpCourseWeeks').value) || 8;
-            const weeklyEarned = Number(document.getElementById('inpWeeklyEarned').value) || 0;
+        function calcOrg() {{
+            const rate = (Number(document.getElementById('orgRate').value) || 0) / 100;
+            const weeks = Math.max(1, Number(document.getElementById('orgWeeks').value) || 8);
             const totalDays = weeks * 7;
-
-            document.getElementById('lblCourseRate').textContent = ratePct.toFixed(1) + '%';
-            document.getElementById('lblCourseWeeks').textContent = weeks + ' нед. (' + totalDays + ' дн.)';
-            document.getElementById('lblWeeklyEarned').textContent = weeklyEarned > 0 ? ('+' + fmtNum(weeklyEarned) + ' Ӫ / нед.') : '0 Ӫ / нед. (Пассивный)';
-
             let nominal = 0;
-            let totalEvents = 0;
             const dayMap = new Map();
-            let lastEvDay = 0;
-            let lastSingleCost = 0;
-
-            courseItems.forEach(it => {{
+            orgItems.forEach(it => {{
                 const cnt = Math.max(0, Math.floor(it.count || 0));
                 const cost = Math.max(0, Math.round(it.cost || 0));
-                const wd = Math.min(7, Math.max(1, it.weekday || 1));
                 nominal += cnt * cost;
-                totalEvents += cnt;
                 for (let i = 1; i <= cnt; i++) {{
-                    const d = getEventDay(i, cnt, weeks, wd);
-                    const cur = dayMap.get(d) || {{ cost: 0, labels: [] }};
-                    cur.cost += cost;
-                    cur.labels.push(it.name + ' #' + i + ' (' + fmtNum(cost) + ' Ӫ)');
-                    dayMap.set(d, cur);
-                    if (d > lastEvDay || (d === lastEvDay && cost > lastSingleCost)) {{
-                        lastEvDay = d;
-                        lastSingleCost = cost;
-                    }}
+                    const w = Math.min(weeks, Math.max(1, Math.round((i * weeks) / Math.max(1, cnt))));
+                    const d = (w - 1) * 7 + it.wd;
+                    dayMap.set(d, (dayMap.get(d) || 0) + cost);
                 }}
             }});
-
-            // Binary search for 100% passive participant (weeklyEarned = 0)
-            let low = nominal;
-            let high = Math.max(nominal + totalDays * 10, Math.ceil(nominal * Math.pow(1 + ratePct / 100, totalDays + 2)));
-            let reqOrfs = high;
-            while (low <= high) {{
-                const mid = Math.floor((low + high) / 2);
-                const sim = simulateCourse(mid, dayMap, ratePct, totalDays, 0);
-                if (sim.ok) {{
-                    reqOrfs = mid;
-                    high = mid - 1;
-                }} else {{
-                    low = mid + 1;
-                }}
-            }}
-
-            const passiveSim = simulateCourse(reqOrfs, dayMap, ratePct, totalDays, 0);
-
-            // With 1-time Grace Credit on last single event
-            let graceOrfs = reqOrfs;
-            if (lastEvDay > 0 && lastSingleCost > 0) {{
-                let gLow = Math.max(0, nominal - lastSingleCost);
-                let gHigh = reqOrfs;
-                while (gLow <= gHigh) {{
-                    const mid = Math.floor((gLow + gHigh) / 2);
-                    const sim = simulateCourse(mid, dayMap, ratePct, totalDays, 0);
-                    const valid = sim.days.every(r => r.day < lastEvDay ? r.endBal >= 0 : r.endBal >= -lastSingleCost);
-                    if (valid) {{
-                        graceOrfs = mid;
-                        gHigh = mid - 1;
-                    }} else {{
-                        gLow = mid + 1;
+            function sim(init) {{
+                let b = init, minB = init, dem = 0;
+                for (let d = 1; d <= totalDays; d++) {{
+                    if (b > 0 && rate > 0) {{
+                        const c = Math.min(b, Math.max(1, Math.round(b * rate)));
+                        b -= c; dem += c;
                     }}
+                    b -= (dayMap.get(d) || 0);
+                    if (b < minB) minB = b;
                 }}
+                return {{ ok: minB >= 0, dem }};
             }}
-
-            // Active simulation starting from reqOrfs
-            const activeSim = simulateCourse(reqOrfs, dayMap, ratePct, totalDays, weeklyEarned);
-
-            const roundedPkg = Math.ceil(reqOrfs / 500) * 500;
-            const demPct = nominal > 0 ? ((passiveSim.totalDem / nominal) * 100).toFixed(1) : '0.0';
-
-            document.getElementById('resRequiredOrfs').textContent = fmtNum(reqOrfs) + ' Ӫ';
-            document.getElementById('resRoundedOrfs').textContent = fmtNum(roundedPkg) + ' Ӫ';
-            document.getElementById('resNominalCost').textContent = fmtNum(nominal) + ' Ӫ';
-            document.getElementById('resDemurrageCost').textContent = '+' + fmtNum(passiveSim.totalDem) + ' Ӫ (+' + demPct + '%)';
-            document.getElementById('resGraceOrfs').textContent = fmtNum(graceOrfs) + ' Ӫ';
-            document.getElementById('resActiveFinal').textContent = fmtNum(activeSim.finalBal) + ' Ӫ';
-            document.getElementById('activeResultDesc').textContent = weeklyEarned > 0
-                ? ('При активности +' + fmtNum(weeklyEarned) + ' Ӫ/нед. (всего +' + fmtNum(weeklyEarned * weeks) + ' Ӫ за курс)')
-                : 'При 0 Ӫ/нед. (100% пассивный режим — выход ровно в 0 Ӫ)';
-
-            // Render weekly table
-            const tbody = document.getElementById('weeklyTableBody');
-            tbody.innerHTML = '';
-            const wdShort = ['', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-            for (let w = 1; w <= weeks; w++) {{
-                const wDays = activeSim.days.filter(d => d.week === w);
-                if (!wDays.length) continue;
-                const sBal = wDays[0].startBal;
-                const eBal = wDays[wDays.length - 1].endBal;
-                const wDem = wDays.reduce((a, b) => a + b.cut, 0);
-                const wCost = wDays.reduce((a, b) => a + b.evCost, 0);
-                const tags = [];
-                wDays.forEach(d => {{
-                    d.evLabels.forEach(l => tags.push('<span style="display:inline-block; background:#090d16; border:1px solid #1e293b; padding:2px 7px; border-radius:6px; margin:2px; font-family:var(--font-sans); font-size:11px;">' + wdShort[d.weekday] + ' (Д' + d.day + '): ' + l + '</span>'));
-                }});
-                const tr = document.createElement('tr');
-                tr.innerHTML =
-                    '<td style="font-weight:700; color:#fff;">Неделя ' + w + ' <span style="color:#64748b; font-weight:400;">(Д' + ((w-1)*7+1) + '–Д' + (w*7) + ')</span></td>' +
-                    '<td class="text-right">' + fmtNum(sBal) + ' Ӫ</td>' +
-                    '<td class="text-right" style="color:#22d3ee;">-' + fmtNum(wDem) + ' Ӫ</td>' +
-                    '<td class="text-right" style="color:#fcd34d;">-' + fmtNum(wCost) + ' Ӫ</td>' +
-                    '<td>' + (tags.length ? tags.join('') : '<span style="color:#475569; font-family:var(--font-sans);">Без платных событий</span>') + '</td>' +
-                    '<td class="text-right" style="font-weight:700; color:#34d399;">' + fmtNum(eBal) + ' Ӫ</td>';
-                tbody.appendChild(tr);
+            let lo = nominal, hi = Math.max(nominal + totalDays * 10, Math.ceil(nominal * Math.pow(1 + rate, totalDays + 2))), ans = hi;
+            while (lo <= hi) {{
+                const mid = Math.floor((lo + hi) / 2);
+                if (sim(mid).ok) {{ ans = mid; hi = mid - 1; }} else {{ lo = mid + 1; }}
             }}
+            const res = sim(ans);
+            document.getElementById('orgReqOrfs').textContent = fmt(ans) + " Ӫ";
+            document.getElementById('orgBreakdown').textContent =
+                "Номинал встреч: " + fmt(nominal) + " Ӫ · Демерредж в копилку за " + weeks + " нед.: +" + fmt(res.dem) + " Ӫ";
         }}
-
-        // 4. Pure Demurrage Decay Simulator
-        function runDecaySim() {{
-            const init = Number(document.getElementById('inpSimInit').value) || 1500;
-            const days = Number(document.getElementById('inpSimDays').value) || 60;
-            document.getElementById('lblSimInit').textContent = fmtNum(init) + ' Ӫ';
-            document.getElementById('lblSimDays').textContent = days + ' дн.';
-
-            const rate = DEMURRAGE_RATE / 100;
-            let bal = init;
-            const hist = [bal];
-            for (let d = 1; d <= days; d++) {{
-                if (bal > 0 && rate > 0) {{
-                    const cut = Math.min(bal, Math.max(1, Math.round(bal * rate)));
-                    bal = Math.max(0, bal - cut);
-                }}
-                hist.push(bal);
-            }}
-            const burned = init - bal;
-            document.getElementById('simFinalBal').textContent = fmtNum(bal) + ' Ӫ';
-            document.getElementById('simFundCut').textContent = '+' + fmtNum(burned) + ' Ӫ';
-
-            // Draw SVG curve
-            const svg = document.getElementById('decaySvg');
-            const W = 400, H = 120;
-            const pts = hist.map((v, idx) => {{
-                const x = (idx / Math.max(1, days)) * W;
-                const y = H - (v / Math.max(1, init)) * (H - 14) - 7;
-                return x.toFixed(1) + ',' + y.toFixed(1);
-            }}).join(' ');
-            const areaPts = '0,' + H + ' ' + pts + ' ' + W + ',' + H;
-            svg.innerHTML =
-                '<defs><linearGradient id="gDecay" x1="0" y1="0" x2="0" y2="1">' +
-                '<stop offset="0%" stop-color="#10b981" stop-opacity="0.35"/>' +
-                '<stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/>' +
-                '</linearGradient></defs>' +
-                '<polygon points="' + areaPts + '" fill="url(#gDecay)"/>' +
-                '<polyline fill="none" stroke="#10b981" stroke-width="2.5" points="' + pts + '"/>';
-        }}
-
-        // Init on load
-        renderCourseRows();
-        recalcCourse();
-        runDecaySim();
+        renderOrgRows();
+        calcOrg();
     </script>
 </body>
 </html>"""

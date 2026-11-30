@@ -170,18 +170,12 @@ def format_weekly_digest_html(
 
 
 def build_weekly_digest_keyboard(bot_username: str) -> InlineKeyboardMarkup:
-    """Создаёт кнопки под постом афиши для быстрого перехода в бота."""
+    """Создаёт одну понятную кнопку под постом афиши для перехода к активностям и подпискам в боте."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📅 Выбрать событие и записаться",
-                    url=f"https://t.me/{bot_username}?start=events",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🎨 Все активности и подписки",
+                    text="🎨 Активности и подписки",
                     url=f"https://t.me/{bot_username}?start=activities",
                 )
             ],

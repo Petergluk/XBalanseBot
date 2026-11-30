@@ -605,8 +605,13 @@ async def get_demurrage_settings_keyboard(is_enabled: bool) -> InlineKeyboardMar
 
 
 
-def get_welcome_group_prompt_keyboard(is_enabled: bool, setting_action: str = None, back_action: str = "menu_templates") -> InlineKeyboardMarkup:
-    """Клавиатура для вложенного промпта редактирования текста группы."""
+def get_welcome_group_prompt_keyboard(
+    is_enabled: bool,
+    setting_action: str = None,
+    back_action: str = "menu_templates",
+    delete_minutes: int = 0,
+) -> InlineKeyboardMarkup:
+    """Клавиатура для вложенного промпта редактирования текста группы и таймера автоудаления."""
     builder = InlineKeyboardBuilder()
     if is_enabled:
         toggle_text = LEXICON_RU["btn_welcome_group_on"]
@@ -616,6 +621,25 @@ def get_welcome_group_prompt_keyboard(is_enabled: bool, setting_action: str = No
         toggle_callback = SettingsAction(action="toggle_welcome_group", enabled=True).pack()
 
     builder.row(InlineKeyboardButton(text=toggle_text, callback_data=toggle_callback))
+    presets = [(0, "0м (выкл)"), (1, "1м"), (5, "5м"), (15, "15м")]
+    preset_btns = []
+    for mins, label in presets:
+        prefix = "✅ " if delete_minutes == mins else ""
+        preset_btns.append(
+            InlineKeyboardButton(
+                text=f"{prefix}{label}",
+                callback_data=SettingsAction(action=f"set_welcome_del_{mins}").pack(),
+            )
+        )
+    custom_prefix = "✅ " if delete_minutes not in (0, 1, 5, 15) else ""
+    custom_label = f"{custom_prefix}⌨️ {delete_minutes}м" if delete_minutes not in (0, 1, 5, 15) else "⌨️ Своё"
+    preset_btns.append(
+        InlineKeyboardButton(
+            text=custom_label,
+            callback_data=SettingsAction(action="prompt_welcome_del").pack(),
+        )
+    )
+    builder.row(*preset_btns)
     if setting_action:
         builder.row(InlineKeyboardButton(text="🔄 Восстановить по умолчанию", callback_data=SettingsAction(action=f"reset_{setting_action}").pack()))
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action=back_action).pack()))

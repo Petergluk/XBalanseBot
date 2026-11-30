@@ -490,14 +490,29 @@ async def on_user_join(event: ChatMemberUpdated, bot: Bot):
                 currency_symbol=CURRENCY_SYMBOL,
             )
             try:
-                await bot.send_message(
+                sent_welcome = await bot.send_message(
                     event.chat.id,
                     welcome_text,
                     message_thread_id=welcome_thread_id,
                     parse_mode="HTML",
                 )
             except Exception:
-                await bot.send_message(event.chat.id, welcome_text, parse_mode="HTML")
+                sent_welcome = await bot.send_message(event.chat.id, welcome_text, parse_mode="HTML")
+
+            del_min_raw = await db.get_setting("welcome_group_delete_minutes", "0")
+            try:
+                del_minutes = int(del_min_raw) if del_min_raw is not None else 0
+            except ValueError:
+                del_minutes = 0
+            if del_minutes > 0 and sent_welcome:
+                import asyncio
+                async def _delete_welcome_later(b: Bot, cid: int, mid: int, delay_sec: float):
+                    await asyncio.sleep(delay_sec)
+                    try:
+                        await b.delete_message(chat_id=cid, message_id=mid)
+                    except Exception:
+                        pass
+                asyncio.create_task(_delete_welcome_later(bot, event.chat.id, sent_welcome.message_id, float(del_minutes * 60)))
         except Exception as e:
             logger.error(f"Could not send group welcome message in chat {event.chat.id} for user {new_member.id}: {e}")
     else:

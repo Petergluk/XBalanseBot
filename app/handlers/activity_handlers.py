@@ -274,8 +274,10 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
     is_subscribed_globally = await db.is_user_subscribed(user_telegram_id, event['activity_id'])
 
     keyboard = None
-    if not allow_single:
-        if is_subscribed_globally or event['activity_id'] == 1:
+    if event['activity_id'] == GENERAL_ACTIVITY_ID or not allow_single:
+        if event['activity_id'] == GENERAL_ACTIVITY_ID:
+            text_parts.append(LEXICON_RU["msg_event_general_auto_notification"])
+        elif is_subscribed_globally:
             text_parts.append(LEXICON_RU["msg_event_subscribed_globally"])
         else:
             text_parts.append(LEXICON_RU["msg_event_needs_global_subscription"])

@@ -113,6 +113,8 @@ class ConnectionManager(BaseRepository):
                     'demurrage_interval_days': '1',
                     'demurrage_last_run': '1970-01-01',
                     'welcome_group_enabled': '1',
+                    'welcome_group_delete_minutes': '0',
+                    'tag_reward_delete_minutes': '1',
                     'welcome_thread_id': '0',
                     'bonus_source_mode': 'stepwise',
                     'events_digest_thread_id': '0',

@@ -60,17 +60,32 @@ async def admin_callback_middleware(handler, event: CallbackQuery, data):
 
 def _clean_template_html(raw_html: str) -> str:
     """
-    Очищает HTML шаблона от случайного внешнего обрамления в <pre> или <code>,
-    если администратор скопировал текст из Telegram как блок кода.
+    Очищает HTML шаблона от случайного внешнего обрамления в <pre>, <code> или <blockquote>,
+    если администратор скопировал текст из Telegram как блок кода или цитату.
     """
     if not raw_html:
         return ""
+    import re
     text = raw_html.strip()
-    if text.startswith("<pre>") and text.endswith("</pre>"):
-        text = text[5:-6].strip()
-    elif text.startswith("<code>") and text.endswith("</code>"):
-        text = text[6:-7].strip()
+    for _ in range(3):
+        if text.startswith("<pre>") and text.endswith("</pre>"):
+            text = text[5:-6].strip()
+        elif text.startswith("<code>") and text.endswith("</code>"):
+            text = text[6:-7].strip()
+        elif text.startswith("<blockquote") and text.endswith("</blockquote>"):
+            text = re.sub(r"^<blockquote[^>]*>(.*)</blockquote>$", r"\1", text, flags=re.DOTALL).strip()
+        else:
+            break
     return text
+
+
+def _to_copyable_plain_text(html_val: str) -> str:
+    """Преобразует HTML-шаблон в чистый текст внутри <code> для копирования в 1 клик без цитаты."""
+    import re
+    import html as html_mod
+    stripped = re.sub(r"<[^>]+>", "", html_val or "")
+    unescaped = html_mod.unescape(stripped)
+    return escape(unescaped)
 
 
 # --- HELPERS ---
@@ -605,7 +620,12 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         display_val = _clean_template_html(current_val)
 
         if is_rich_text:
-            prompt_text = LEXICON_RU["msg_admin_prompt_current_quote"].format(desc=desc, current_val=display_val)
+            copyable_val = _to_copyable_plain_text(display_val)
+            prompt_text = LEXICON_RU["msg_admin_prompt_current_quote"].format(
+                desc=desc,
+                current_val=display_val,
+                copyable_val=copyable_val,
+            )
         elif len(display_val) > 30 or '\n' in display_val:
             prompt_text = LEXICON_RU["msg_admin_prompt_current_long"].format(desc=desc, current_val=display_val)
         else:
@@ -614,6 +634,12 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         if action in variable_tooltips:
             tips = " ".join([f"{t}" for t in variable_tooltips[action]])
             prompt_text += LEXICON_RU["msg_admin_prompt_variables"].format(tips=tips)
+
+        if action == "edit_welcome_group":
+            del_min_raw = await db.get_setting("welcome_group_delete_minutes", "0")
+            del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 0
+            del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+            prompt_text += f"\n\n⏱ <b>Исчезновение приветствия в группе:</b> <b>{del_label}</b>"
 
         await state.set_state(new_state)
 
@@ -624,7 +650,14 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         elif action == "edit_welcome_group":
             from app.keyboards import get_welcome_group_prompt_keyboard
             enabled = (await db.get_setting('welcome_group_enabled', '1')) == '1'
-            kb = get_welcome_group_prompt_keyboard(enabled, setting_action=action, back_action="menu_templates")
+            del_min_raw = await db.get_setting("welcome_group_delete_minutes", "0")
+            del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 0
+            kb = get_welcome_group_prompt_keyboard(
+                enabled,
+                setting_action=action,
+                back_action="menu_templates",
+                delete_minutes=del_min,
+            )
         elif action in template_actions:
             kb = get_back_to_settings_keyboard(setting_action=action, back_action="menu_templates")
         else:
@@ -831,11 +864,75 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
     elif action == "toggle_welcome_group":
         is_on = callback_data.enabled
         await db.set_setting('welcome_group_enabled', '1' if is_on else '0')
+        del_min_raw = await db.get_setting("welcome_group_delete_minutes", "0")
+        del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 0
         from app.keyboards import get_welcome_group_prompt_keyboard
-        new_keyboard = get_welcome_group_prompt_keyboard(is_on, setting_action="edit_welcome_group", back_action="menu_templates")
+        new_keyboard = get_welcome_group_prompt_keyboard(
+            is_on,
+            setting_action="edit_welcome_group",
+            back_action="menu_templates",
+            delete_minutes=del_min,
+        )
         await callback.message.edit_reply_markup(reply_markup=new_keyboard)
         status_text = 'ВКЛЮЧЕНО' if is_on else 'ВЫКЛЮЧЕНО'
         await callback.answer(LEXICON_RU["msg_admin_welcome_group_toggled"].format(status=status_text))
+    elif action.startswith("set_welcome_del_"):
+        mins_str = action.replace("set_welcome_del_", "")
+        if mins_str.isdigit():
+            del_min = int(mins_str)
+            await db.set_setting("welcome_group_delete_minutes", str(del_min))
+            enabled = (await db.get_setting('welcome_group_enabled', '1')) == '1'
+            current_val = str(await db.get_setting('welcome_message_group', LEXICON_RU["default_welcome_group"]))
+            display_val = _clean_template_html(current_val)
+            copyable_val = _to_copyable_plain_text(display_val)
+            prompt_text = LEXICON_RU["msg_admin_prompt_current_quote"].format(
+                desc=LEXICON_RU["msg_admin_prompt_edit_welcome_group"],
+                current_val=display_val,
+                copyable_val=copyable_val,
+            )
+            prompt_text += LEXICON_RU["msg_admin_prompt_variables"].format(tips="{username} {bot_username}")
+            del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+            prompt_text += f"\n\n⏱ <b>Исчезновение приветствия в группе:</b> <b>{del_label}</b>"
+            from app.keyboards import get_welcome_group_prompt_keyboard
+            kb = get_welcome_group_prompt_keyboard(
+                enabled,
+                setting_action="edit_welcome_group",
+                back_action="menu_templates",
+                delete_minutes=del_min,
+            )
+            await state.set_state(AdminEditStates.waiting_for_welcome_text_group)
+            await callback.message.edit_text(prompt_text, reply_markup=kb, parse_mode="HTML")
+            await callback.answer(f"⏱ Автоудаление приветствия: {del_label}")
+    elif action == "prompt_welcome_del":
+        await state.set_state(AdminEditStates.waiting_for_welcome_delete_minutes)
+        from app.keyboards import get_cancel_dialog_keyboard
+        await callback.message.edit_text(
+            "⏱ <b>Время исчезновения приветствия в группе (в минутах)</b>\n\n"
+            "Введите целое число минут (например, <code>3</code> или <code>10</code>).\n"
+            "Если ввести <code>0</code> — сообщение удаляться не будет.",
+            reply_markup=get_cancel_dialog_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+    elif action.startswith("set_tag_del_"):
+        mins_str = action.replace("set_tag_del_", "")
+        if mins_str.isdigit():
+            del_min = int(mins_str)
+            await db.set_setting("tag_reward_delete_minutes", str(del_min))
+            del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+            await callback.answer(f"⏱ Автоудаление ответа бота на тэги: {del_label}")
+            await cmd_list_tag_rules(callback)
+    elif action == "prompt_tag_del":
+        await state.set_state(AdminEditStates.waiting_for_tag_delete_minutes)
+        from app.keyboards import get_cancel_dialog_keyboard
+        await callback.message.edit_text(
+            "⏱ <b>Время исчезновения ответа бота на #хэштег в группе (в минутах)</b>\n\n"
+            "Введите целое число минут (по умолчанию <code>1</code>).\n"
+            "Если ввести <code>0</code> — сообщение удаляться не будет.",
+            reply_markup=get_cancel_dialog_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
 
     elif action == "toggle_closed_club":
         is_on = bool(callback_data.enabled)
@@ -969,6 +1066,61 @@ async def process_digest_time_input(message: Message, state: FSMContext):
     )
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
 
+
+@router.message(AdminEditStates.waiting_for_welcome_delete_minutes)
+async def process_welcome_delete_minutes_input(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if raw.lower() == "cancel" or raw.startswith("/"):
+        await state.clear()
+        await message.answer(LEXICON_RU["msg_action_cancelled_plain"])
+        from app.handlers.user_commands import show_main_menu
+        await show_main_menu(message)
+        return
+    if not raw.isdigit() or int(raw) < 0 or int(raw) > 10080:
+        await message.reply("❌ Введите целое число минут от 0 до 10080 (0 — не удалять).")
+        return
+    del_min = int(raw)
+    await db.set_setting("welcome_group_delete_minutes", str(del_min))
+    await state.set_state(AdminEditStates.waiting_for_welcome_text_group)
+    enabled = (await db.get_setting('welcome_group_enabled', '1')) == '1'
+    current_val = str(await db.get_setting('welcome_message_group', LEXICON_RU["default_welcome_group"]))
+    display_val = _clean_template_html(current_val)
+    copyable_val = _to_copyable_plain_text(display_val)
+    prompt_text = LEXICON_RU["msg_admin_prompt_current_quote"].format(
+        desc=LEXICON_RU["msg_admin_prompt_edit_welcome_group"],
+        current_val=display_val,
+        copyable_val=copyable_val,
+    )
+    prompt_text += LEXICON_RU["msg_admin_prompt_variables"].format(tips="{username} {bot_username}")
+    del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+    prompt_text += f"\n\n⏱ <b>Исчезновение приветствия в группе:</b> <b>{del_label}</b>"
+    from app.keyboards import get_welcome_group_prompt_keyboard
+    kb = get_welcome_group_prompt_keyboard(
+        enabled,
+        setting_action="edit_welcome_group",
+        back_action="menu_templates",
+        delete_minutes=del_min,
+    )
+    await message.answer(prompt_text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(AdminEditStates.waiting_for_tag_delete_minutes)
+async def process_tag_delete_minutes_input(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if raw.lower() == "cancel" or raw.startswith("/"):
+        await state.clear()
+        await message.answer(LEXICON_RU["msg_action_cancelled_plain"])
+        from app.handlers.user_commands import show_main_menu
+        await show_main_menu(message)
+        return
+    if not raw.isdigit() or int(raw) < 0 or int(raw) > 10080:
+        await message.reply("❌ Введите целое число минут от 0 до 10080 (0 — не удалять).")
+        return
+    del_min = int(raw)
+    await db.set_setting("tag_reward_delete_minutes", str(del_min))
+    await state.clear()
+    await cmd_list_tag_rules(message)
+
 # --- ACTIVITY/EVENT MANAGEMENT CALLBACKS ---
 
 @router.callback_query(GeneralAction.filter(F.action == "admin_create_activity"))
@@ -1062,16 +1214,43 @@ async def cmd_get_thread_id(message: Message):
 
 @router.message(Command("list_tag_rules", ignore_case=True))
 async def cmd_list_tag_rules(target: Message | CallbackQuery):
-    """Показывает все правила начисления по хэштегам."""
+    """Показывает все правила начисления по хэштегам и настройку автоудаления ответа в группе."""
     rules = await db.get_all_tag_rules()
 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from aiogram.types import InlineKeyboardButton
     from app.callbacks import SettingsAction
+
+    del_min_raw = await db.get_setting("tag_reward_delete_minutes", "1")
+    del_min = int(del_min_raw) if str(del_min_raw).isdigit() else 1
+    del_label = f"через {del_min} мин." if del_min > 0 else "Не удалять (0 мин)"
+
     builder = InlineKeyboardBuilder()
+    presets = [(0, "0м (выкл)"), (1, "1м"), (3, "3м"), (5, "5м")]
+    preset_btns = []
+    for mins, label in presets:
+        prefix = "✅ " if del_min == mins else ""
+        preset_btns.append(
+            InlineKeyboardButton(
+                text=f"{prefix}{label}",
+                callback_data=SettingsAction(action=f"set_tag_del_{mins}").pack(),
+            )
+        )
+    custom_prefix = "✅ " if del_min not in (0, 1, 3, 5) else ""
+    custom_label = f"{custom_prefix}⌨️ {del_min}м" if del_min not in (0, 1, 3, 5) else "⌨️ Своё"
+    preset_btns.append(
+        InlineKeyboardButton(
+            text=custom_label,
+            callback_data=SettingsAction(action="prompt_tag_del").pack(),
+        )
+    )
 
     if not rules:
-        text = LEXICON_RU["msg_tag_rules_list_empty"]
+        text = (
+            LEXICON_RU["msg_tag_rules_list_empty"]
+            + f"\n\n⏱ <b>Исчезновение ответа бота в группе:</b> <b>{del_label}</b>"
+        )
+        builder.row(*preset_btns)
         builder.row(InlineKeyboardButton(text="➕ Добавить правило", callback_data="add_tag_rule_btn"))
         builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=SettingsAction(action="back_to_settings").pack()))
         if isinstance(target, Message):
@@ -1101,10 +1280,12 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery):
             limit_str=limit_str, thread_str=thread_str, rule_id=rule['id']
         ) + status
 
+    text += f"\n\n⏱ <b>Исчезновение ответа бота в группе:</b> <b>{del_label}</b>"
+
     # Добавляем кнопки удаления для каждого правила
     for rule in rules:
         builder.row(InlineKeyboardButton(text=f"🗑 Удалить #{rule['hashtag']}", callback_data=f"del_tag_rule_{rule['id']}"))
-
+    builder.row(*preset_btns)
     builder.row(InlineKeyboardButton(text="➕ Добавить правило", callback_data="add_tag_rule_btn"))
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=SettingsAction(action="back_to_settings").pack()))
 

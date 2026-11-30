@@ -199,8 +199,7 @@ LEXICON_RU: dict[str, str] = {
         "📅 <b>Афиша событий на неделю ({period})</b>\n\n"
         "Ниже — все запланированные встречи и практики на ближайшие 7 дней.\n\n"
         "{events_list}\n\n"
-        "👇 <b>Нажмите кнопку ниже</b>, чтобы перейти в бот и записаться на выбранное событие "
-        "(или подписаться на направление целиком):"
+        "👇 <b>Нажмите кнопку ниже</b>, чтобы перейти в бот к активностям и подпискам:"
     ),
 
     # === Общие кнопки ===
@@ -403,6 +402,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_event_schedule_recurring": "📅 Регулярность: {weekdays} в {time_str} ({msk_label})\n🗓️ Следующее занятие: {next_date_str}",
     "msg_event_details": "<b>{event_name}</b>\n\n<i>{event_description}</i>\n\n{schedule_str}\n💰 Стоимость: {cost} {currency_symbol}\n",
     "msg_event_subscribed_globally": "\n<i>✅ Вы получаете рассылку об этом событии (подписаны на активность).</i>",
+    "msg_event_general_auto_notification": "\n<i>📢 Это общее событие — вы автоматически получите о нём уведомление. Отписаться от общего события нельзя.</i>",
     "msg_event_needs_global_subscription": "\n<i>❌ Для участия в этом событии необходимо подписаться на всю активность.</i>",
 
     "msg_activity_subscribed": "✅ Вы подписались на все события активности '{activity_name}'!",
@@ -733,7 +733,11 @@ LEXICON_RU: dict[str, str] = {
     "msg_admin_prompt_edit_bonus_message": "Введите текст начисления бонуса",
     "msg_admin_default_activities_desc": "<b>🎨 Активности сообщества</b>",
 
-    "msg_admin_prompt_current_quote": "✏️ {desc}:\n\n<i>Текущее значение:</i>\n<blockquote>{current_val}</blockquote>",
+    "msg_admin_prompt_current_quote": (
+        "✏️ {desc}:\n\n"
+        "<i>Текущее значение (нажмите на текст ниже, чтобы скопировать его в 1 клик без цитаты, вставьте в строку ввода и отредактируйте):</i>\n"
+        "<code>{copyable_val}</code>"
+    ),
     "msg_admin_prompt_current_long": "✏️ {desc}:\n\n<i>Текущее значение:</i>\n<pre>{current_val}</pre>",
     "msg_admin_prompt_current_short": "✏️ {desc}:\n\n<i>Текущее значение:</i>\n<code>{current_val}</code>",
     "msg_admin_prompt_variables": "\n\n<b>Доступные переменные (нажми, чтобы скопировать):</b>\n{tips}",

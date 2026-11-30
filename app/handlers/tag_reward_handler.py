@@ -142,38 +142,52 @@ async def _process_message(message: Message):
     except Exception as e:
         logger.warning(f"Could not set reaction: {e}")
 
-    # Сообщение в группу (reply на пост)
+    user = await db.get_user(telegram_id=user_id)
+    balance_str = format_amount(Decimal(str(user['balance']))) if user and user.get('balance') is not None else '?'
+
+    # Сообщение в группу (reply на пост) с автоудалением (по умолчанию через 1 минуту)
     if matched_rule.get('group_msg'):
         try:
-            await message.reply(
-                safe_format_template(matched_rule['group_msg'],
+            sent_group_msg = await message.reply(
+                safe_format_template(
+                    matched_rule['group_msg'],
                     mention=message.from_user.mention_html(),
                     amount=format_amount(reward),
                     currency_symbol=CURRENCY_SYMBOL,
-                    hashtag=matched_rule['hashtag']
+                    hashtag=matched_rule['hashtag'],
+                    balance=balance_str,
                 ),
                 parse_mode="HTML"
             )
+            del_min_raw = await db.get_setting("tag_reward_delete_minutes", "1")
+            try:
+                del_minutes = int(del_min_raw) if del_min_raw is not None else 1
+            except ValueError:
+                del_minutes = 1
+            if del_minutes > 0 and sent_group_msg:
+                asyncio.create_task(
+                    _auto_delete_msg(message.bot, message.chat.id, sent_group_msg.message_id, float(del_minutes * 60))
+                )
         except Exception as e:
             logger.warning(f"Could not send group_msg: {e}")
 
     # DM пользователю
     bot_msg = matched_rule.get('bot_msg')
     if not bot_msg:
-        user = await db.get_user(telegram_id=user_id)
-        balance = user['balance'] if user else '?'
         bot_msg = LEXICON_RU['msg_tag_reward_default_dm'].format(
             hashtag=matched_rule['hashtag'],
             amount=format_amount(reward),
             currency_symbol=CURRENCY_SYMBOL,
-            balance=format_amount(Decimal(str(balance)))
+            balance=balance_str,
         )
     else:
-        bot_msg = safe_format_template(bot_msg,
+        bot_msg = safe_format_template(
+            bot_msg,
             mention=message.from_user.mention_html(),
             amount=format_amount(reward),
             currency_symbol=CURRENCY_SYMBOL,
-            hashtag=matched_rule['hashtag']
+            hashtag=matched_rule['hashtag'],
+            balance=balance_str,
         )
     try:
         await message.bot.send_message(user_id, bot_msg, parse_mode="HTML")

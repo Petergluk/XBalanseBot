@@ -46,18 +46,28 @@ router = Router()
 _bottom_kb_role_cache: dict[int, str] = {}
 
 
+def get_direct_group_url(thread_id: int | str | None = None) -> str | None:
+    """Формирует прямую ссылку https://t.me/c/<id>/<thread_or_1> на основную супергруппу."""
+    raw_gid = str(MAIN_GROUP_ID or "").strip()
+    if not raw_gid.startswith("-100"):
+        return None
+    clean_gid = raw_gid[4:]
+    if not clean_gid.isdigit():
+        return None
+    if thread_id and str(thread_id).isdigit() and int(thread_id) > 0:
+        return f"https://t.me/c/{clean_gid}/{int(thread_id)}"
+    return f"https://t.me/c/{clean_gid}/1"
+
+
 async def ensure_role_bottom_keyboard(bot: Bot, user_id: int, user_is_admin: bool | None = None, force: bool = False):
     """
-    Гарантирует правильный режим интерфейса в ЛС с сохранением статуса в БД (чтобы рестарт сервера не повторял сообщения):
-    - Для обычного пользователя: один раз закрепляет нижнюю кнопку «🏠 Главное меню» (1 клик)
-      и очищает персональный список команд (если он был закэширован).
-    - Для администратора: тихо удаляет нижние кнопки (ReplyKeyboardRemove + мгновенное удаление тех. сообщения),
-      не оставляя в чате лишних уведомлений.
+    Синхронизирует компактную кнопку «Меню» слева у скрепки и тихо убирает старую широкую нижнюю кнопку
+    ReplyKeyboardMarkup (без отправки навязчивых сообщений в чат).
     """
     try:
         if user_is_admin is None:
             user_is_admin = await is_admin(user_id)
-        target_role = "admin" if user_is_admin else "user"
+        target_role = "admin_v2" if user_is_admin else "user_v2"
         if not force:
             if _bottom_kb_role_cache.get(user_id) == target_role:
                 return
@@ -75,32 +85,24 @@ async def ensure_role_bottom_keyboard(bot: Bot, user_id: int, user_is_admin: boo
         except Exception as db_err:
             logger.debug(f"Could not persist kb_mode for {user_id}: {db_err}")
 
-        if user_is_admin:
-            from aiogram.types import ReplyKeyboardRemove
-            cleanup_msg = await bot.send_message(
-                user_id,
-                "🔄",
-                reply_markup=ReplyKeyboardRemove(),
-                disable_notification=True,
-            )
-            try:
-                await cleanup_msg.delete()
-            except Exception:
-                pass
-        else:
+        if not user_is_admin:
             from aiogram.types import BotCommandScopeChat
-            from app.keyboards import get_persistent_bottom_keyboard
             try:
                 await bot.delete_my_commands(scope=BotCommandScopeChat(chat_id=user_id))
             except Exception:
                 pass
-            await bot.send_message(
-                user_id,
-                "👇 <i>Внизу экрана закреплена быстрая кнопка «🏠 Главное меню».</i>",
-                reply_markup=get_persistent_bottom_keyboard(),
-                parse_mode="HTML",
-                disable_notification=True,
-            )
+
+        from aiogram.types import ReplyKeyboardRemove
+        cleanup_msg = await bot.send_message(
+            user_id,
+            "🔄",
+            reply_markup=ReplyKeyboardRemove(),
+            disable_notification=True,
+        )
+        try:
+            await cleanup_msg.delete()
+        except Exception:
+            pass
     except Exception as e:
         logger.debug(f"Could not sync bottom keyboard for {user_id}: {e}")
 logger = logging.getLogger(__name__)
@@ -273,9 +275,9 @@ async def show_main_menu(message: Message | CallbackQuery):
         except Exception as e:
             logger.warning(f"Failed to create invite link for main menu: {e}")
 
-    keyboard = get_main_menu_keyboard(is_member=is_member, invite_link=invite_link)
+    group_url = get_direct_group_url() if is_member else None
+    keyboard = get_main_menu_keyboard(is_member=is_member, invite_link=invite_link, group_url=group_url)
 
-    # Для обычного пользователя закрепляем 1 нижнюю кнопку, а у админа убираем нижние кнопки
     await ensure_role_bottom_keyboard(bot, user_id)
 
     if isinstance(message, Message):

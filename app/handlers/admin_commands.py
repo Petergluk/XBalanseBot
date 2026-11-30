@@ -508,6 +508,13 @@ async def _build_topics_settings_view(extra_note: str = "") -> tuple[str, Inline
     from app.services.events_digest import WEEKDAYS_FULL_RU, WEEKDAYS_SHORT_RU
     from app.keyboards import get_topics_settings_keyboard
 
+    welcome_thread_id = await db.get_setting("welcome_thread_id", "0")
+    welcome_topic_status = (
+        f"ID {welcome_thread_id} (привязан ✅)"
+        if welcome_thread_id and str(welcome_thread_id) != "0"
+        else "Общий чат (General)"
+    )
+
     market_thread_id = await db.get_setting("market_thread_id", "0")
     market_topic_status = (
         f"ID {market_thread_id} (привязан ✅)"
@@ -534,6 +541,7 @@ async def _build_topics_settings_view(extra_note: str = "") -> tuple[str, Inline
 
     digest_schedule = f"{WEEKDAYS_FULL_RU[wd]}, {hh:02d}:{mm:02d} МСК"
     text = LEXICON_RU["msg_admin_topics_status"].format(
+        welcome_topic_status=welcome_topic_status,
         market_topic_status=market_topic_status,
         digest_topic_status=digest_topic_status,
         digest_status=digest_status,
@@ -776,6 +784,11 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
     elif action == "reset_digest_thread":
         await db.set_setting("events_digest_thread_id", "0")
         await callback.answer(LEXICON_RU["msg_admin_digest_thread_reset_success"])
+        text, kb = await _build_topics_settings_view()
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    elif action == "reset_welcome_thread":
+        await db.set_setting("welcome_thread_id", "0")
+        await callback.answer(LEXICON_RU["msg_admin_welcome_thread_reset_success"])
         text, kb = await _build_topics_settings_view()
         await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
@@ -1397,6 +1410,61 @@ async def cmd_set_market_thread(message: Message):
             ref_chat_id_str, ref_msg_id_str = ref.split(":", 1)
             updated_text, updated_kb = await _build_topics_settings_view(
                 extra_note=f"\n\n✅ <b>Обновлено только что (Игромаркет):</b> {topic_status}."
+            )
+            await message.bot.edit_message_text(
+                chat_id=int(ref_chat_id_str),
+                message_id=int(ref_msg_id_str),
+                text=updated_text,
+                reply_markup=updated_kb,
+                parse_mode="HTML",
+            )
+    except Exception as e:
+        logger.debug(f"Could not auto-update admin topics message in DM: {e}")
+
+
+@router.message(Command("set_welcome_thread", ignore_case=True))
+async def cmd_set_welcome_thread(message: Message):
+    if message.chat.type not in ["group", "supergroup"]:
+        await message.reply("❌ Эту команду нужно вызывать в группе/супергруппе внутри топика «Знакомство, нетворкинг».")
+        return
+
+    thread_id = message.message_thread_id
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    if thread_id is None:
+        await db.set_setting("welcome_thread_id", "0")
+        topic_status = "Общий чат (General)"
+        notice_text = "✅ Привязка сброшена: приветствия новых участников будут публиковаться в общий чат.\n<i>(Сообщение удалится через 5 сек.)</i>"
+    else:
+        await db.set_setting("welcome_thread_id", str(thread_id))
+        topic_status = f"ID {thread_id} (привязан ✅)"
+        notice_text = (
+            f"✅ Топик приветствия («Знакомство») успешно привязан (ID темы: <code>{thread_id}</code>).\n"
+            "Теперь приветствия новичков и прямая кнопка перехода ведут прямо сюда.\n"
+            "<i>(Сообщение удалится через 5 сек.)</i>"
+        )
+
+    try:
+        sent_notice = await message.bot.send_message(
+            chat_id=message.chat.id,
+            message_thread_id=thread_id,
+            text=notice_text,
+            parse_mode="HTML",
+        )
+        import asyncio
+        asyncio.create_task(_auto_delete_message(sent_notice, 5.0))
+    except Exception:
+        pass
+
+    try:
+        ref = await db.get_setting("admin_topics_msg_ref", "")
+        if ref and ":" in ref:
+            ref_chat_id_str, ref_msg_id_str = ref.split(":", 1)
+            updated_text, updated_kb = await _build_topics_settings_view(
+                extra_note=f"\n\n✅ <b>Обновлено только что (Топик Знакомства):</b> {topic_status}."
             )
             await message.bot.edit_message_text(
                 chat_id=int(ref_chat_id_str),

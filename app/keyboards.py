@@ -38,26 +38,60 @@ MONTHS_RU = [
 ]
 ACTIVITY_ICONS = ["🧘‍♀️", "☀️", "🌀", "🌐", "☸️", "☯️", "🕉", "🧿", "🏛", "🥁", "🎨", "📚", "💡", "🚀"]
 
-def get_main_menu_keyboard(is_member: bool = False, invite_link: str | None = None) -> InlineKeyboardMarkup:
-    """Создает клавиатуру главного меню."""
+def get_main_menu_keyboard(
+    is_member: bool = False,
+    invite_link: str | None = None,
+    group_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Создает клавиатуру главного меню (сетка 3x2 + кнопка перехода в группу внизу)."""
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_send"], callback_data=GeneralAction(action="menu_send").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_menu_create_offer"], callback_data=GeneralAction(action="menu_create_offer").pack()))
     builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_event"], callback_data=GeneralAction(action="menu_event").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_activity"], callback_data=GeneralAction(action="menu_activity").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_event"], callback_data=GeneralAction(action="menu_event").pack())
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_send"], callback_data=GeneralAction(action="menu_send").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_create_offer"], callback_data=GeneralAction(action="menu_create_offer").pack()),
     )
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_balance"], callback_data=GeneralAction(action="menu_balance_history").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack())
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack()),
     )
-    if not is_member:
+    if is_member:
+        if group_url:
+            builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], url=group_url))
+        else:
+            builder.row(
+                InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], callback_data=GeneralAction(action="get_invite_link").pack())
+            )
+    else:
         if invite_link:
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_join_group"], url=invite_link))
         else:
             builder.row(
                 InlineKeyboardButton(text=LEXICON_RU["btn_enter_group"], callback_data=GeneralAction(action="get_invite_link").pack())
             )
+    return builder.as_markup()
+
+
+def get_welcome_bonus_keyboard(group_url: str | None = None) -> InlineKeyboardMarkup:
+    """Клавиатура под сообщением о начислении welcome-бонуса со ссылкой на раздел справки об орфах."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="💡 Что такое орфы (Ӫ)?",
+            callback_data=HelpAction(section="help_user_economy").pack(),
+        )
+    )
+    if group_url:
+        builder.row(
+            InlineKeyboardButton(text="👋 Топик «Знакомство»", url=group_url),
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data=GeneralAction(action="main_menu").pack()),
+        )
+    else:
+        builder.row(
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data=GeneralAction(action="main_menu").pack()),
+        )
     return builder.as_markup()
 
 def get_onboarding_keyboard() -> InlineKeyboardMarkup:
@@ -511,6 +545,12 @@ def get_topics_settings_keyboard(
             text="❌ Сбросить топик Афиши",
             callback_data=SettingsAction(action="reset_digest_thread").pack(),
         ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Сбросить топик Знакомства",
+            callback_data=SettingsAction(action="reset_welcome_thread").pack(),
+        )
     )
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
     return builder.as_markup()

@@ -118,6 +118,16 @@ async def _route_start_payload(target: Message | CallbackQuery, payload: str, us
         from app.handlers.activity_handlers import show_activities_list
         await show_activities_list(target)
         return True
+
+    if payload == "help_economy":
+        from app.keyboards import get_user_help_keyboard
+        help_text = await format_help_text(LEXICON_RU.get("help_user_economy", LEXICON_RU["help_user"]))
+        kb = get_user_help_keyboard("help_user_economy", is_admin=user_is_admin)
+        if isinstance(target, CallbackQuery) and getattr(target, "message", None):
+            await target.message.edit_text(help_text, reply_markup=kb, parse_mode="HTML")
+        else:
+            await target.answer(help_text, reply_markup=kb, parse_mode="HTML")
+        return True
     if payload.startswith("event_"):
         raw_id = payload.removeprefix("event_").strip()
         if raw_id.isdigit():
@@ -267,14 +277,27 @@ async def process_onboarding_agree(callback: CallbackQuery, state: FSMContext):
         credited = await _credit_welcome_bonus(callback.from_user.id, "Велком-бонус после принятия правил")
         if credited > 0:
             bonus_text_template = await db.get_setting('welcome_bonus_message', LEXICON_RU["default_welcome_bonus"])
+            bot_info = await callback.bot.get_me()
             bonus_text = safe_format_template(
                 bonus_text_template,
                 amount=format_amount(credited),
                 currency_symbol=CURRENCY_SYMBOL,
-                username=html.escape(callback.from_user.full_name or callback.from_user.first_name or "Участник")
+                username=html.escape(callback.from_user.full_name or callback.from_user.first_name or "Участник"),
+                bot_username=bot_info.username,
             )
+            welcome_thread_str = await db.get_setting("welcome_thread_id", "0")
+            welcome_thread_id = int(welcome_thread_str) if welcome_thread_str and str(welcome_thread_str).isdigit() and int(welcome_thread_str) > 0 else None
+            from app.handlers.user_commands import get_direct_group_url
+            from app.keyboards import get_welcome_bonus_keyboard
+            welcome_topic_url = get_direct_group_url(welcome_thread_id) if welcome_thread_id else None
             try:
-                await callback.bot.send_message(callback.from_user.id, bonus_text, parse_mode="HTML")
+                await callback.bot.send_message(
+                    callback.from_user.id,
+                    bonus_text,
+                    reply_markup=get_welcome_bonus_keyboard(group_url=welcome_topic_url),
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
             except Exception as e:
                 logger.warning(f"Could not send welcome bonus DM after onboarding_agree to {callback.from_user.id}: {e}")
 
@@ -420,8 +443,19 @@ async def on_user_join(event: ChatMemberUpdated, bot: Bot):
     if joined_user:
         await db.finalize_user_invite(new_member.id, joined_user["id"])
 
+    welcome_thread_str = await db.get_setting("welcome_thread_id", "0")
+    welcome_thread_id = (
+        int(welcome_thread_str)
+        if welcome_thread_str and str(welcome_thread_str).isdigit() and int(welcome_thread_str) > 0
+        else None
+    )
+    from app.handlers.user_commands import get_direct_group_url
+    from app.keyboards import get_welcome_bonus_keyboard
+    welcome_topic_url = get_direct_group_url(welcome_thread_id) if welcome_thread_id else None
+
     credited = Decimal('0')
     try:
+        bot_info = await bot.get_me()
         credited = await _credit_welcome_bonus(new_member.id, "Велком-бонус за вступление по приглашению")
         if credited > 0:
             bonus_text_template = await db.get_setting('welcome_bonus_message', LEXICON_RU["default_welcome_bonus"])
@@ -429,23 +463,20 @@ async def on_user_join(event: ChatMemberUpdated, bot: Bot):
                 bonus_text_template,
                 amount=format_amount(credited),
                 currency_symbol=CURRENCY_SYMBOL,
-                username=html.escape(new_member.full_name or new_member.first_name or "Участник")
+                username=html.escape(new_member.full_name or new_member.first_name or "Участник"),
+                bot_username=bot_info.username,
             )
-            try:
-                member_is_admin = await is_admin(new_member.id)
-            except Exception:
-                member_is_admin = False
-            from app.keyboards import get_persistent_bottom_keyboard
             await bot.send_message(
                 new_member.id,
                 bonus_text,
-                reply_markup=None if member_is_admin else get_persistent_bottom_keyboard(),
-                parse_mode="HTML"
+                reply_markup=get_welcome_bonus_keyboard(group_url=welcome_topic_url),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
             )
     except Exception as e:
         logger.warning(f"Could not send welcome DM to {new_member.id}: {e}")
 
-    # Проверяем, нужно ли отправлять приветствие в саму группу
+    # Проверяем, нужно ли отправлять приветствие в саму группу (или в привязанный топик «Знакомство»)
     welcome_group_flag = str(await db.get_setting('welcome_group_enabled', '1')).strip().lower()
     if welcome_group_flag in ('1', 'true', 'yes'):
         try:
@@ -458,7 +489,15 @@ async def on_user_join(event: ChatMemberUpdated, bot: Bot):
                 amount=format_amount(credited),
                 currency_symbol=CURRENCY_SYMBOL,
             )
-            await bot.send_message(event.chat.id, welcome_text, parse_mode="HTML")
+            try:
+                await bot.send_message(
+                    event.chat.id,
+                    welcome_text,
+                    message_thread_id=welcome_thread_id,
+                    parse_mode="HTML",
+                )
+            except Exception:
+                await bot.send_message(event.chat.id, welcome_text, parse_mode="HTML")
         except Exception as e:
             logger.error(f"Could not send group welcome message in chat {event.chat.id} for user {new_member.id}: {e}")
     else:

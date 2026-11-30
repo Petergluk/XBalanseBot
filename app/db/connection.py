@@ -113,6 +113,7 @@ class ConnectionManager(BaseRepository):
                     'demurrage_interval_days': '1',
                     'demurrage_last_run': '1970-01-01',
                     'welcome_group_enabled': '1',
+                    'welcome_thread_id': '0',
                     'bonus_source_mode': 'stepwise',
                     'events_digest_thread_id': '0',
                     'events_digest_enabled': '0',
@@ -131,4 +132,8 @@ class ConnectionManager(BaseRepository):
                 await cur.execute(
                     "UPDATE settings SET value = %s WHERE key = 'activities_description' AND value = %s",
                     ('<b>🎨 Активности сообщества</b>', '<b>🎨 Активности сообщества</b>\n\nВыберите направление:')
+                )
+                await cur.execute(
+                    "UPDATE settings SET value = %s WHERE key = 'welcome_bonus_message' AND value LIKE %s",
+                    (LEXICON_RU["default_welcome_bonus"], '%условная единица учета%')
                 )

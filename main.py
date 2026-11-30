@@ -234,8 +234,12 @@ async def setup_bot_commands(bot: Bot):
         BotCommandScopeChat,
     )
 
-    # Для обычных пользователей в ЛС убираем меню команд (чтобы не требовалось 2 клика через «Меню -> /menu»):
-    # у обычных пользователей внизу экрана закреплена компактная 1-кликовая кнопка «🏠 Главное меню».
+    # Для обычных пользователей в ЛС используем компактную кнопку «Меню» слева у скрепки
+    # вместо широкой нижней панели ReplyKeyboardMarkup во весь экран.
+    private_user_commands = [
+        BotCommand(command="menu", description="🏠 Главное меню"),
+        BotCommand(command="help", description="📖 Справка и описание орфов"),
+    ]
     group_commands = [
         BotCommand(command="donate", description="💝 Поблагодарить автора поста орфами"),
         BotCommand(command="send", description="💸 Быстрый перевод (@user сумма)"),
@@ -243,12 +247,12 @@ async def setup_bot_commands(bot: Bot):
         BotCommand(command="help", description="📖 Справка по командам в группе"),
     ]
     try:
-        await bot.delete_my_commands(scope=BotCommandScopeDefault())
-        await bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
+        await bot.set_my_commands(private_user_commands, scope=BotCommandScopeDefault())
+        await bot.set_my_commands(private_user_commands, scope=BotCommandScopeAllPrivateChats())
         await bot.set_my_commands(group_commands, scope=BotCommandScopeAllGroupChats())
     except Exception as e:
         logger.warning(f"Could not configure scoped commands: {e}")
-    logger.info(f"Bot commands set: 0 private user commands (button-only), {len(group_commands)} group commands.")
+    logger.info(f"Bot commands set: {len(private_user_commands)} private user commands, {len(group_commands)} group commands.")
 
     # Компактное меню администраторов (только команды без дублей кнопок /menu -> Справка -> Гид)
     admin_commands = [

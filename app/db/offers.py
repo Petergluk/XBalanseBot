@@ -59,6 +59,36 @@ class OfferRepository(BaseRepository):
                 (chat_id, message_id, offer_id)
             )
 
+    async def update_offer_fields(self, offer_id: int, **fields) -> Optional[Dict[str, Any]]:
+        """Обновляет отдельные поля активного объявления и возвращает обновленную запись."""
+        from decimal import Decimal
+        set_clauses = []
+        params = []
+        if "title" in fields:
+            set_clauses.append("title = %s")
+            params.append(fields["title"])
+        if "description" in fields:
+            set_clauses.append("description = %s")
+            params.append(fields["description"])
+        if "price" in fields:
+            set_clauses.append("price = %s")
+            params.append(Decimal(str(fields["price"])))
+        if "quantity" in fields:
+            set_clauses.append("quantity = %s")
+            params.append(int(fields["quantity"]))
+        if "duration_days" in fields:
+            set_clauses.append("expires_at = CURRENT_TIMESTAMP + %s * interval '1 day'")
+            params.append(int(fields["duration_days"]))
+        if not set_clauses:
+            return await self.get_offer(offer_id)
+        params.append(offer_id)
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                f"UPDATE offers SET {', '.join(set_clauses)} WHERE id = %s AND status = 'active'",
+                tuple(params)
+            )
+        return await self.get_offer(offer_id)
+
     async def execute_offer_purchase(self, offer_id: int, buyer_telegram_id: int) -> Dict[str, Any]:
         """
         Выполняет транзакцию покупки предложения.

@@ -16,17 +16,19 @@ from app.config import CURRENCY_SYMBOL, MAIN_GROUP_ID
 from app.database import db
 from app.lexicon import LEXICON_RU
 from app.callbacks import OfferAction, GeneralAction
-from app.states import OfferCreationStates
+from app.states import OfferCreationStates, OfferEditStates
 from app.keyboards import (
     get_offer_group_keyboard,
     get_offer_confirm_keyboard,
+    get_offer_draft_edit_keyboard,
+    get_offer_live_edit_keyboard,
     get_offer_photo_skip_keyboard,
     get_offer_desc_skip_keyboard,
     get_offer_quantity_skip_keyboard,
     get_offer_duration_skip_keyboard,
     get_main_menu_keyboard
 )
-from app.utils import ensure_user_exists, get_user_balance, format_amount, add_message_ids_to_state, check_is_group_member
+from app.utils import ensure_user_exists, get_user_balance, format_amount, add_message_ids_to_state, check_is_group_member, is_admin
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -546,7 +548,7 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
         
     # 5. Сообщаем об успехе
     from app.keyboards import get_back_to_menu_keyboard
-    await callback.message.answer(LEXICON_RU["msg_offer_created_success"], reply_markup=get_back_to_menu_keyboard())
+    await callback.message.answer(LEXICON_RU["msg_offer_created_success"], reply_markup=get_back_to_menu_keyboard(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -769,3 +771,522 @@ async def process_offer_cancel_in_group(callback: CallbackQuery, callback_data: 
         logger.error(f"Error updating cancelled offer message: {e}")
 
     await callback.answer(LEXICON_RU["msg_offer_cancelled_success"], show_alert=True)
+
+
+# =============================================================================
+# РЕДАКТИРОВАНИЕ ЧЕРНОВИКА ОБЪЯВЛЕНИЯ ПЕРЕД ПУБЛИКАЦИЕЙ
+# =============================================================================
+
+_OFFER_FIELD_LABELS = {
+    "title": "📝 Название",
+    "description": "📄 Описание",
+    "price": "💰 Цена (в орфах)",
+    "quantity": "📦 Количество",
+    "duration_days": "⏳ Срок актуальности (дней)",
+    "photo": "📷 Фото",
+}
+
+
+@router.callback_query(OfferAction.filter(F.action == "edit_draft"), OfferCreationStates.waiting_for_confirmation)
+async def process_offer_edit_draft_menu(callback: CallbackQuery, state: FSMContext):
+    try:
+        await callback.message.edit_reply_markup(reply_markup=get_offer_draft_edit_keyboard())
+    except TelegramBadRequest:
+        pass
+    await callback.answer("Выберите, какое поле поправить")
+
+
+@router.callback_query(F.data.startswith("offer_draft_edit:"), OfferCreationStates.waiting_for_confirmation)
+async def process_offer_draft_edit_field(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    field = callback.data.split(":", 1)[1]
+    if field == "back":
+        try:
+            await callback.message.edit_reply_markup(reply_markup=get_offer_confirm_keyboard(offer_id=0))
+        except TelegramBadRequest:
+            pass
+        await callback.answer()
+        return
+
+    if field not in _OFFER_FIELD_LABELS:
+        await callback.answer("Неизвестное поле.")
+        return
+
+    data = await state.get_data()
+    await state.update_data(edit_field=field)
+    await state.set_state(OfferCreationStates.waiting_for_edit_field_value)
+
+    rows = []
+    if field == "title":
+        cur_val = escape(str(data.get("title") or ""))
+        prompt_text = (
+            f"✏️ <b>Изменение названия</b>\n\n"
+            f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
+            f"Отправьте новое название:"
+        )
+    elif field == "description":
+        cur_val = escape(str(data.get("description") or ""))
+        if cur_val:
+            prompt_text = (
+                f"✏️ <b>Изменение описания</b>\n\n"
+                f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
+                f"Отправьте новое описание или нажмите кнопку ниже, чтобы убрать его:"
+            )
+            rows.append([InlineKeyboardButton(text="🗑 Убрать описание", callback_data="offer_draft_clear:description")])
+        else:
+            prompt_text = "✏️ <b>Добавление описания</b>\n\nОтправьте текст описания:"
+    elif field == "price":
+        cur_val = escape(str(data.get("price") or ""))
+        prompt_text = f"✏️ <b>Изменение цены</b>\n\nТекущая цена: <code>{cur_val}</code> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
+    elif field == "quantity":
+        cur_val = data.get("quantity", 1)
+        prompt_text = f"✏️ <b>Изменение количества</b>\n\nТекущее: <code>{cur_val}</code> шт.\nОтправьте новое количество:"
+    elif field == "duration_days":
+        cur_val = data.get("duration_days", 14)
+        prompt_text = f"✏️ <b>Изменение срока актуальности</b>\n\nТекущий: <code>{cur_val}</code> дн.\nОтправьте новое число дней:"
+    else:  # photo
+        prompt_text = "📷 <b>Изменение фото</b>\n\nОтправьте новое фото товара или нажмите кнопку ниже, чтобы убрать картинку:"
+        if data.get("photo_id"):
+            rows.append([InlineKeyboardButton(text="🗑 Убрать фото", callback_data="offer_draft_clear:photo")])
+
+    rows.append([InlineKeyboardButton(text="⬅️ Назад к предпросмотру", callback_data="offer_draft_back")])
+    prompt = await callback.message.answer(
+        prompt_text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="HTML",
+    )
+    await save_message_ids(state, prompt.message_id)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "offer_draft_back", OfferCreationStates.waiting_for_edit_field_value)
+async def process_offer_draft_edit_back(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    await state.set_state(OfferCreationStates.waiting_for_confirmation)
+    await show_offer_preview(callback.message.chat.id, state, bot)
+    await callback.answer()
+
+
+@router.callback_query(
+    F.data.in_({"offer_draft_clear:description", "offer_draft_clear:photo"}),
+    OfferCreationStates.waiting_for_edit_field_value,
+)
+async def process_offer_draft_clear_field(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    field = callback.data.split(":", 1)[1]
+    if field == "description":
+        await state.update_data(description=None)
+    elif field == "photo":
+        await state.update_data(photo_id=None)
+    await show_offer_preview(callback.message.chat.id, state, bot)
+    await callback.answer("✅ Обновлено")
+
+
+@router.message(OfferCreationStates.waiting_for_edit_field_value)
+async def process_offer_draft_edit_value(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    field = data.get("edit_field")
+    back_kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="⬅️ Назад к предпросмотру", callback_data="offer_draft_back")]]
+    )
+
+    if field == "photo":
+        if not message.photo:
+            prompt = await message.answer(LEXICON_RU["err_offer_photo_invalid"], reply_markup=back_kb)
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(photo_id=message.photo[-1].file_id)
+        await save_message_ids(state, message.message_id)
+        await show_offer_preview(message.chat.id, state, bot)
+        return
+
+    raw = (message.text or "").strip()
+    if not raw:
+        return
+    if raw.lower() == "cancel" or raw.startswith("/"):
+        await cancel_offer_creation(message, state, bot)
+        return
+
+    if field == "title":
+        title = raw[:117] + "..." if len(raw) > 120 else raw
+        await state.update_data(title=title)
+    elif field == "description":
+        if len(raw) > 3400:
+            prompt = await message.answer(
+                "❌ Описание слишком длинное (максимум 3400 символов). Пожалуйста, сократите текст.",
+                reply_markup=back_kb,
+            )
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(description=raw)
+    elif field == "price":
+        from app.utils import validate_amount
+        try:
+            price = validate_amount(raw)
+        except ValueError:
+            prompt = await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(price=str(price))
+    elif field == "quantity":
+        try:
+            quantity = int(raw)
+            if quantity <= 0:
+                raise ValueError()
+        except ValueError:
+            prompt = await message.answer(LEXICON_RU["err_offer_quantity_invalid"], reply_markup=back_kb)
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(quantity=quantity)
+    elif field == "duration_days":
+        try:
+            duration_days = int(raw)
+            if duration_days <= 0:
+                raise ValueError()
+        except ValueError:
+            prompt = await message.answer(LEXICON_RU["err_offer_duration_invalid"], reply_markup=back_kb)
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(duration_days=duration_days)
+
+    await save_message_ids(state, message.message_id)
+    await show_offer_preview(message.chat.id, state, bot)
+
+
+# =============================================================================
+# РЕДАКТИРОВАНИЕ УЖЕ ОПУБЛИКОВАННОГО ОБЪЯВЛЕНИЯ (КНОПКА «✏️ Изменить» В ГРУППЕ)
+# =============================================================================
+
+def _format_live_offer_card(offer: dict) -> str:
+    escaped_title = escape(offer["title"] or "")
+    description = offer.get("description")
+    escaped_desc = escape(description) if description else ""
+    desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
+    quantity = int(offer.get("quantity") or 1)
+    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if quantity > 1 else ""
+    expires_at = offer.get("expires_at")
+    expires_str = expires_at.strftime("%d.%m.%Y") if expires_at else "—"
+    expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
+    raw_seller = offer.get("seller_username") or f"id{offer.get('seller_telegram_id') or offer.get('seller_id')}"
+    return LEXICON_RU["msg_offer_card"].format(
+        title=escaped_title,
+        desc_part=desc_part,
+        price=offer["price"],
+        currency_symbol=CURRENCY_SYMBOL,
+        seller_username=escape(raw_seller),
+        quantity_part=quantity_part,
+        expiry_part=expiry_part,
+    )
+
+
+def _format_live_offer_edit_summary(offer: dict) -> str:
+    card = _format_live_offer_card(offer)
+    return (
+        f"✏️ <b>Редактирование объявления #{offer['id']}</b>\n\n"
+        f"{card}\n"
+        f"<i>Выберите параметр ниже — изменения сразу обновятся в опубликованном посте в группе:</i>"
+    )
+
+
+async def _can_edit_offer(offer: dict, user_telegram_id: int) -> bool:
+    if offer.get("seller_telegram_id") == user_telegram_id:
+        return True
+    return await is_admin(user_telegram_id)
+
+
+async def _sync_offer_group_message(bot: Bot, offer: dict) -> tuple[bool, Optional[str]]:
+    """Обновляет опубликованный пост в группе после редактирования в ЛС."""
+    chat_id = offer.get("chat_id")
+    message_id = offer.get("message_id")
+    if not chat_id or not message_id:
+        return True, None
+
+    card_text = _format_live_offer_card(offer)
+    keyboard = get_offer_group_keyboard(offer["id"], offer["price"])
+
+    if offer.get("photo_id"):
+        try:
+            await bot.edit_message_caption(
+                chat_id=chat_id,
+                message_id=message_id,
+                caption=card_text,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+            return True, None
+        except TelegramBadRequest as e:
+            err_l = str(e).lower()
+            if "message is not modified" in err_l:
+                return True, None
+            if "there is no caption" in err_l or "message to edit not found" not in err_l and "caption is too long" not in err_l:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        text=card_text,
+                        parse_mode="HTML",
+                        reply_markup=keyboard,
+                    )
+                    return True, None
+                except TelegramBadRequest as e2:
+                    if "message is not modified" in str(e2).lower():
+                        return True, None
+                    return False, str(e2)
+            if "caption is too long" in err_l:
+                return False, "caption_too_long"
+            return False, str(e)
+    else:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=card_text,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+            return True, None
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                return True, None
+            return False, str(e)
+
+
+@router.callback_query(OfferAction.filter(F.action == "edit"))
+async def process_offer_edit_in_group(callback: CallbackQuery, callback_data: OfferAction, bot: Bot):
+    offer_id = callback_data.offer_id
+    user_id = callback.from_user.id
+
+    offer = await db.get_offer(offer_id)
+    if not offer:
+        await callback.answer(LEXICON_RU["err_offer_not_found"], show_alert=True)
+        return
+    if offer["status"] == "sold":
+        await callback.answer(LEXICON_RU["err_offer_already_sold"], show_alert=True)
+        return
+    if offer["status"] == "cancelled":
+        await callback.answer(LEXICON_RU["err_offer_already_cancelled"], show_alert=True)
+        return
+    if not await _can_edit_offer(offer, user_id):
+        await callback.answer("❌ Редактировать объявление может только автор или администратор.", show_alert=True)
+        return
+
+    try:
+        await bot.send_message(
+            chat_id=user_id,
+            text=_format_live_offer_edit_summary(offer),
+            reply_markup=get_offer_live_edit_keyboard(offer_id),
+            parse_mode="HTML",
+        )
+        await callback.answer("✏️ Меню редактирования отправлено вам в личные сообщения с ботом!", show_alert=True)
+    except Exception:
+        await callback.answer("❌ Не удалось написать в ЛС. Откройте чат с ботом и нажмите /start.", show_alert=True)
+
+
+@router.message(Command("cancel"), StateFilter(OfferEditStates))
+@router.message(F.text.lower() == "cancel", StateFilter(OfferEditStates))
+async def cmd_cancel_offer_live_edit(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("✅ Редактирование объявления завершено.")
+
+
+@router.callback_query(F.data.startswith("offer_live_edit:"))
+async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not parts[1].isdigit():
+        await callback.answer()
+        return
+    offer_id = int(parts[1])
+    field = parts[2]
+    user_id = callback.from_user.id
+
+    if field == "done":
+        await state.clear()
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
+        await callback.answer("✅ Редактирование завершено")
+        return
+
+    offer = await db.get_offer(offer_id)
+    if not offer or offer["status"] != "active":
+        await state.clear()
+        await callback.answer("❌ Объявление уже не активно или удалено.", show_alert=True)
+        return
+    if not await _can_edit_offer(offer, user_id):
+        await callback.answer("❌ Нет прав на редактирование.", show_alert=True)
+        return
+
+    if field == "back":
+        await state.clear()
+        await callback.message.edit_text(
+            _format_live_offer_edit_summary(offer),
+            reply_markup=get_offer_live_edit_keyboard(offer_id),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
+
+    if field not in ("title", "description", "price", "quantity", "duration_days"):
+        await callback.answer("Неизвестное поле.")
+        return
+
+    await state.set_state(OfferEditStates.waiting_for_value)
+    await state.update_data(live_offer_id=offer_id, live_edit_field=field)
+
+    rows = []
+    if field == "title":
+        cur_val = escape(str(offer.get("title") or ""))
+        prompt_text = (
+            f"✏️ <b>Изменение названия</b> (объявление #{offer_id})\n\n"
+            f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
+            f"Отправьте новое название:"
+        )
+    elif field == "description":
+        cur_val = escape(str(offer.get("description") or ""))
+        if cur_val:
+            prompt_text = (
+                f"✏️ <b>Изменение описания</b> (объявление #{offer_id})\n\n"
+                f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
+                f"Отправьте новое описание или нажмите кнопку ниже, чтобы убрать его:"
+            )
+            rows.append([InlineKeyboardButton(text="🗑 Убрать описание", callback_data=f"offer_live_clear:{offer_id}:description")])
+        else:
+            prompt_text = f"✏️ <b>Добавление описания</b> (объявление #{offer_id})\n\nОтправьте текст описания:"
+    elif field == "price":
+        prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <code>{offer['price']}</code> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
+    elif field == "quantity":
+        prompt_text = f"✏️ <b>Изменение количества</b> (объявление #{offer_id})\n\nТекущее: <code>{offer.get('quantity', 1)}</code> шт.\nОтправьте новое количество:"
+    else:
+        prompt_text = f"✏️ <b>Изменение срока актуальности</b> (объявление #{offer_id})\n\nОтправьте новое количество дней с сегодняшнего дня (например, 14):"
+
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"offer_live_edit:{offer_id}:back")])
+    await callback.message.edit_text(
+        prompt_text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("offer_live_clear:"))
+async def process_offer_live_clear(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not parts[1].isdigit():
+        await callback.answer()
+        return
+    offer_id = int(parts[1])
+    field = parts[2]
+    offer = await db.get_offer(offer_id)
+    if not offer or offer["status"] != "active" or not await _can_edit_offer(offer, callback.from_user.id):
+        await callback.answer("❌ Нет доступа или объявление уже не активно.", show_alert=True)
+        return
+
+    if field == "description":
+        updated = await db.update_offer_fields(offer_id, description=None)
+        if updated:
+            await _sync_offer_group_message(bot, updated)
+            await state.clear()
+            await callback.message.edit_text(
+                _format_live_offer_edit_summary(updated),
+                reply_markup=get_offer_live_edit_keyboard(offer_id),
+                parse_mode="HTML",
+            )
+            await callback.answer("✅ Описание убрано и пост в группе обновлён!")
+
+
+@router.message(OfferEditStates.waiting_for_value)
+async def process_offer_live_edit_value(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    offer_id = data.get("live_offer_id")
+    field = data.get("live_edit_field")
+    if not offer_id or not field:
+        await state.clear()
+        return
+
+    offer = await db.get_offer(offer_id)
+    if not offer or offer["status"] != "active" or not await _can_edit_offer(offer, message.from_user.id):
+        await state.clear()
+        await message.answer("❌ Объявление уже не активно или у вас нет прав на его редактирование.")
+        return
+
+    raw = (message.text or "").strip()
+    if not raw or raw.lower() == "cancel" or raw.startswith("/"):
+        await state.clear()
+        await message.answer("✅ Редактирование отменено.")
+        return
+
+    back_kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="⬅️ Назад", callback_data=f"offer_live_edit:{offer_id}:back")]]
+    )
+
+    update_kwargs = {}
+    if field == "title":
+        update_kwargs["title"] = raw[:117] + "..." if len(raw) > 120 else raw
+    elif field == "description":
+        if len(raw) > 3400:
+            await message.answer("❌ Описание слишком длинное (максимум 3400 символов). Сократите текст.", reply_markup=back_kb)
+            return
+        update_kwargs["description"] = raw
+    elif field == "price":
+        from app.utils import validate_amount
+        try:
+            update_kwargs["price"] = validate_amount(raw)
+        except ValueError:
+            await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
+            return
+    elif field == "quantity":
+        try:
+            qty = int(raw)
+            if qty <= 0:
+                raise ValueError()
+            update_kwargs["quantity"] = qty
+        except ValueError:
+            await message.answer(LEXICON_RU["err_offer_quantity_invalid"], reply_markup=back_kb)
+            return
+    elif field == "duration_days":
+        try:
+            days = int(raw)
+            if days <= 0:
+                raise ValueError()
+            update_kwargs["duration_days"] = days
+        except ValueError:
+            await message.answer(LEXICON_RU["err_offer_duration_invalid"], reply_markup=back_kb)
+            return
+
+    # Проверяем, поместится ли новый текст в подпись фото, если пост в группе — единое сообщение с фото
+    candidate = dict(offer)
+    if "title" in update_kwargs:
+        candidate["title"] = update_kwargs["title"]
+    if "description" in update_kwargs:
+        candidate["description"] = update_kwargs["description"]
+    if "price" in update_kwargs:
+        candidate["price"] = update_kwargs["price"]
+    if "quantity" in update_kwargs:
+        candidate["quantity"] = update_kwargs["quantity"]
+
+    updated = await db.update_offer_fields(offer_id, **update_kwargs)
+    if not updated:
+        await state.clear()
+        await message.answer("❌ Не удалось обновить объявление.")
+        return
+
+    ok, err = await _sync_offer_group_message(bot, updated)
+    if not ok and err == "caption_too_long":
+        # Откатываем текст в БД, чтобы пост в группе и БД оставались синхронными
+        await db.update_offer_fields(
+            offer_id,
+            title=offer["title"],
+            description=offer.get("description"),
+        )
+        await message.answer(
+            "⚠️ Для поста с подписью к фото общий текст карточки не может превышать 1024 символа. "
+            "Пожалуйста, немного сократите текст и отправьте снова:",
+            reply_markup=back_kb,
+        )
+        return
+
+    await state.clear()
+    note = "✅ <b>Объявление обновлено и в базе, и в группе!</b>" if ok else "✅ Объявление обновлено в базе (пост в группе не удалось отредактировать)."
+    await message.answer(
+        f"{note}\n\n{_format_live_offer_edit_summary(updated)}",
+        reply_markup=get_offer_live_edit_keyboard(offer_id),
+        parse_mode="HTML",
+    )

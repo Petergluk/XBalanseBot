@@ -651,12 +651,15 @@ def get_welcome_group_prompt_keyboard(
 
 
 def get_offer_group_keyboard(offer_id: int, price) -> InlineKeyboardMarkup:
-    """Создает клавиатуру для объявления в группе с кнопкой Купить и Снять с публикации."""
+    """Создает клавиатуру для объявления в группе с кнопками Купить, Изменить и Снять с публикации."""
     from app.config import CURRENCY_SYMBOL
     builder = InlineKeyboardBuilder()
     btn_text = LEXICON_RU["btn_buy_offer"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
     builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="buy", offer_id=offer_id).pack()))
-    builder.row(InlineKeyboardButton(text="❌ Снять с публикации", callback_data=OfferAction(action="cancel", offer_id=offer_id).pack()))
+    builder.row(
+        InlineKeyboardButton(text="✏️ Изменить", callback_data=OfferAction(action="edit", offer_id=offer_id).pack()),
+        InlineKeyboardButton(text="❌ Снять с публикации", callback_data=OfferAction(action="cancel", offer_id=offer_id).pack()),
+    )
     return builder.as_markup()
 
 
@@ -672,7 +675,49 @@ def get_offer_confirm_keyboard(offer_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_publish"], callback_data=OfferAction(action="publish", offer_id=offer_id).pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
+        InlineKeyboardButton(text="✏️ Изменить", callback_data=OfferAction(action="edit_draft", offer_id=offer_id).pack()),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🗑 Удалить черновик", callback_data=GeneralAction(action="cancel_dialog").pack()),
+    )
+    return builder.as_markup()
+
+
+def get_offer_draft_edit_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура выбора поля для редактирования черновика объявления перед публикацией."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="📝 Название", callback_data="offer_draft_edit:title"),
+        InlineKeyboardButton(text="📄 Описание", callback_data="offer_draft_edit:description"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="💰 Цена", callback_data="offer_draft_edit:price"),
+        InlineKeyboardButton(text="📦 Количество", callback_data="offer_draft_edit:quantity"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="⏳ Срок (дней)", callback_data="offer_draft_edit:duration_days"),
+        InlineKeyboardButton(text="📷 Фото", callback_data="offer_draft_edit:photo"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="⬅️ К предпросмотру", callback_data="offer_draft_edit:back"),
+    )
+    return builder.as_markup()
+
+
+def get_offer_live_edit_keyboard(offer_id: int) -> InlineKeyboardMarkup:
+    """Клавиатура выбора поля для редактирования уже опубликованного объявления."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="📝 Название", callback_data=f"offer_live_edit:{offer_id}:title"),
+        InlineKeyboardButton(text="📄 Описание", callback_data=f"offer_live_edit:{offer_id}:description"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="💰 Цена", callback_data=f"offer_live_edit:{offer_id}:price"),
+        InlineKeyboardButton(text="📦 Количество", callback_data=f"offer_live_edit:{offer_id}:quantity"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="⏳ Срок (дней)", callback_data=f"offer_live_edit:{offer_id}:duration_days"),
+        InlineKeyboardButton(text="✅ Готово", callback_data=f"offer_live_edit:{offer_id}:done"),
     )
     return builder.as_markup()
 

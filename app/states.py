@@ -144,5 +144,11 @@ class OfferCreationStates(StatesGroup):
     waiting_for_duration = State()
     waiting_for_photo = State()
     waiting_for_confirmation = State()
+    waiting_for_edit_field_value = State()
+
+
+class OfferEditStates(StatesGroup):
+    """Состояния для редактирования уже опубликованного объявления из ЛС."""
+    waiting_for_value = State()
 
 

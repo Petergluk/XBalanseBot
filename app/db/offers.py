@@ -17,20 +17,22 @@ class OfferRepository(BaseRepository):
         price,
         photo_id: Optional[str],
         quantity: int = 1,
-        duration_days: int = 14
+        duration_days: int = 14,
+        offer_type: str = "offer"
     ) -> int:
-        """Создает объявление в БД и возвращает его ID."""
+        """Создает объявление (предложение или запрос) в БД и возвращает его ID."""
         from decimal import Decimal
         price = Decimal(str(price))
+        clean_type = "request" if offer_type == "request" else "offer"
         user = await self.get_user(telegram_id=seller_telegram_id)
         if not user:
             raise ValueError("seller_not_found")
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, expires_at)
-                       VALUES (%s, %s, %s, %s, %s, 'active', %s, CURRENT_TIMESTAMP + %s * interval '1 day') RETURNING id""",
-                    (user['id'], title, description, price, photo_id, quantity, duration_days)
+                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, expires_at, offer_type)
+                       VALUES (%s, %s, %s, %s, %s, 'active', %s, CURRENT_TIMESTAMP + %s * interval '1 day', %s) RETURNING id""",
+                    (user['id'], title, description, price, photo_id, quantity, duration_days, clean_type)
                 )
                 row = await cur.fetchone()
                 return row[0]
@@ -212,6 +214,113 @@ class OfferRepository(BaseRepository):
                     "remaining_quantity": new_quantity
                 }
 
+    async def execute_request_fulfillment(
+        self,
+        offer_id: int,
+        author_telegram_id: int,
+        responder_telegram_id: int
+    ) -> Dict[str, Any]:
+        """
+        Подтверждает выбранного исполнителя по запросу (offer_type='request').
+        Если у запроса указан бюджет > 0, атомарно переводит орфы от автора запроса исполнителю.
+        Уменьшает quantity на 1 и при 0 переводит статус в 'sold'.
+        """
+        from decimal import Decimal
+        from datetime import datetime, timezone
+
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute("SELECT expires_at, status, offer_type FROM offers WHERE id = %s", (offer_id,))
+                offer_check = await cur.fetchone()
+            if not offer_check:
+                raise ValueError("offer_not_found")
+            if offer_check['status'] != 'active':
+                raise ValueError(f"offer_already_{offer_check['status']}")
+            if offer_check['expires_at'] and datetime.now(timezone.utc) > offer_check['expires_at']:
+                await conn.execute("UPDATE offers SET status = 'expired' WHERE id = %s", (offer_id,))
+                await conn.commit()
+                raise ValueError("offer_expired")
+
+            async with conn.transaction():
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT id FROM users WHERE telegram_id = %s", (author_telegram_id,))
+                    author_row = await cur.fetchone()
+                    await cur.execute("SELECT id FROM users WHERE telegram_id = %s", (responder_telegram_id,))
+                    responder_row = await cur.fetchone()
+                if not author_row:
+                    raise ValueError("author_not_found")
+                if not responder_row:
+                    raise ValueError("responder_not_found")
+                author_id = author_row['id']
+                responder_id = responder_row['id']
+                if author_id == responder_id:
+                    raise ValueError("cannot_fulfill_own_request")
+
+                # Блокируем обоих пользователей в строго восходящем порядке ID (защита от дедлоков)
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute(
+                        "SELECT id FROM users WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+                        (author_id, responder_id)
+                    )
+                    await cur.fetchall()
+
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT * FROM offers WHERE id = %s FOR UPDATE", (offer_id,))
+                    offer = await cur.fetchone()
+
+                if offer['seller_id'] != author_id:
+                    raise ValueError("not_request_author")
+                if offer['status'] != 'active':
+                    raise ValueError(f"offer_already_{offer['status']}")
+                if offer['expires_at'] and datetime.now(timezone.utc) > offer['expires_at']:
+                    await conn.execute("UPDATE offers SET status = 'expired' WHERE id = %s", (offer_id,))
+                    raise ValueError("offer_expired")
+
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT * FROM users WHERE id = %s", (author_id,))
+                    author = await cur.fetchone()
+                    await cur.execute("SELECT * FROM users WHERE id = %s", (responder_id,))
+                    responder = await cur.fetchone()
+
+                from app.config import SUPER_ADMIN_ID
+                price = Decimal(str(offer['price']))
+                if price > 0:
+                    if author['telegram_id'] != SUPER_ADMIN_ID and author['balance'] < price:
+                        raise ValueError("insufficient_funds")
+
+                    await conn.execute("UPDATE users SET balance = balance - %s WHERE id = %s", (price, author['id']))
+                    await conn.execute(
+                        """UPDATE users
+                           SET balance = balance + %s,
+                               grace_credit_used = CASE WHEN balance + %s >= 0 THEN FALSE ELSE grace_credit_used END
+                           WHERE id = %s""",
+                        (price, price, responder['id'])
+                    )
+                    comment = f"Оплата по запросу: {offer['title']}"
+                    await conn.execute(
+                        "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s)",
+                        (author['id'], responder['id'], price, comment)
+                    )
+                    await conn.execute("UPDATE users SET transaction_count = transaction_count + 1 WHERE id IN (%s, %s)", (author['id'], responder['id']))
+
+                new_quantity = max(0, int(offer['quantity']) - 1)
+                new_status = 'sold' if new_quantity <= 0 else 'active'
+                await conn.execute(
+                    "UPDATE offers SET quantity = %s, status = %s, buyer_id = %s WHERE id = %s",
+                    (new_quantity, new_status, responder['id'], offer_id)
+                )
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT * FROM offers WHERE id = %s", (offer_id,))
+                    updated_offer = await cur.fetchone()
+
+                return {
+                    "offer": updated_offer,
+                    "author": author,
+                    "responder": responder,
+                    "price": price,
+                    "remaining_quantity": new_quantity,
+                }
+
     async def cancel_offer(self, offer_id: int, user_telegram_id: int) -> bool:
         """
         Отменяет объявление. Отменить может либо продавец, либо администратор.
@@ -261,7 +370,7 @@ class OfferRepository(BaseRepository):
 
                 await cur.execute(
                     """SELECT t.id,
-                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^Покупка товара:\s*', ''), ''), 'Товар на бирже') AS title,
+                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^(Покупка товара|Оплата по запросу):\s*', ''), ''), 'Товар на бирже') AS title,
                               t.amount AS price,
                               b.username AS buyer_username
                        FROM transactions t
@@ -274,7 +383,7 @@ class OfferRepository(BaseRepository):
 
                 await cur.execute(
                     """SELECT t.id,
-                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^Покупка товара:\s*', ''), ''), 'Товар на бирже') AS title,
+                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^(Покупка товара|Оплата по запросу):\s*', ''), ''), 'Товар на бирже') AS title,
                               t.amount AS price,
                               s.username AS seller_username
                        FROM transactions t

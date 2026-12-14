@@ -35,7 +35,7 @@ import inspect
 _sent_advance_reminders: set[tuple[int, str, int]] = set()
 
 
-async def schedule_event_jobs(event: dict, bot: Bot, scheduler: AsyncIOScheduler):
+async def schedule_event_jobs(event: dict, bot: Bot, scheduler: AsyncIOScheduler, now: datetime | None = None):
     """Планирует или перепланирует задачи для одного события (оплата и предварительные напоминания с учетом /remind)."""
     event_id = event['id']
     remove_event_jobs(event_id, scheduler)
@@ -46,7 +46,9 @@ async def schedule_event_jobs(event: dict, bot: Bot, scheduler: AsyncIOScheduler
         weekday_val=event.get('weekday'),
         event_time=event.get('event_time'),
         last_run=event.get('last_run'),
-        end_date=event.get('end_date')
+        end_date=event.get('end_date'),
+        schedule_overrides=event.get('schedule_overrides'),
+        now=now,
     )
 
     if not next_run or next_run < datetime.now(next_run.tzinfo):
@@ -169,9 +171,11 @@ async def run_event_payment(event_id: int, bot: Bot, scheduler: AsyncIOScheduler
     await db.update_event(event_id, last_run=datetime.now(MOSCOW_TZ))
 
     if event['event_type'] == 'recurring':
+        from datetime import timedelta
         updated_event = await db.get_event(event_id)
         if updated_event:
-            await schedule_event_jobs(updated_event, bot, scheduler)
+            min_next_now = max(datetime.now(MOSCOW_TZ), scheduled_start_dt + timedelta(seconds=1))
+            await schedule_event_jobs(updated_event, bot, scheduler, now=min_next_now)
 
 async def run_event_reminder(event_id: int, bot: Bot, scheduled_start_dt: datetime, target_offset: int | None = None):
     """Выполняется по расписанию. Отправляет напоминания для заданного смещения в минутах (target_offset)."""
@@ -232,6 +236,7 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
         event.get('event_time'),
         event.get('last_run'),
         event.get('end_date'),
+        schedule_overrides=event.get('schedule_overrides'),
     )
     if not next_run_dt:
         logger.warning(f"Could not determine next run time for payment of event {event['id']}. Skipping.")
@@ -393,6 +398,7 @@ async def handle_reminders_for_event(
         event.get('event_time'),
         event.get('last_run'),
         event.get('end_date'),
+        schedule_overrides=event.get('schedule_overrides'),
     )
     if not next_run_dt:
         logger.warning(f"Could not determine next run time for reminder of event {event['id']}. Skipping.")

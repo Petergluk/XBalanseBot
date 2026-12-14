@@ -20,7 +20,7 @@
 - Исправлена ошибка TypeError при обработке callback-данных `create_event_for_`.
 """
 import logging
-from datetime import datetime, timedelta, time
+from datetime import datetime, timedelta, time, date
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from aiogram import Router, F, Bot
@@ -34,17 +34,18 @@ from app.keyboards import (
     get_events_keyboard, get_event_details_keyboard, confirm_delete_keyboard,
     get_activities_keyboard_for_event, get_event_edit_keyboard, get_weekday_keyboard,
     get_use_default_keyboard, get_event_creation_confirmation_keyboard,
-    get_cancel_dialog_keyboard, get_back_to_menu_keyboard
+    get_cancel_dialog_keyboard, get_back_to_menu_keyboard,
+    get_schedule_overrides_list_keyboard, get_schedule_override_item_keyboard
 )
 from app.states import EventCreationStates, EventEditStates
-from app.utils import is_admin, format_amount, get_next_run_time, format_weekdays
+from app.utils import (is_admin, format_amount, get_next_run_time, format_weekdays, get_recurring_occurrence_entries, parse_reschedule_time, parse_reschedule_datetime, normalize_schedule_overrides, WEEKDAYS_SHORT_RU)
 from app.config import CURRENCY_SYMBOL, SYSTEM_FUND_USER_ID
 from app.lexicon import LEXICON_RU
 from app.services.scheduler_jobs import schedule_event_jobs, remove_event_jobs
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from app.callbacks import (
     GeneralAction, ActivityAction, EventAction, EventEditAction, EventCreationAction,
-    ConfirmDeleteAction, GraceCreditAction
+    EventScheduleOverrideAction, ConfirmDeleteAction, GraceCreditAction
 )
 import html
 from psycopg.rows import dict_row
@@ -102,6 +103,7 @@ async def cmd_event(target: Message | CallbackQuery):
             event.get('event_time'),
             event.get('last_run'),
             event.get('end_date'),
+            schedule_overrides=event.get('schedule_overrides'),
         )
         if next_run:
             dated_events.append((next_run, event))
@@ -766,6 +768,10 @@ async def create_event_from_state(target: CallbackQuery, state: FSMContext, sche
 
 # --- ADMIN: INLINE EDIT/DELETE FLOW ---
 
+async def _get_event_edit_kb(event_id: int) -> InlineKeyboardMarkup:
+    ev = await db.get_event(event_id)
+    return await get_event_edit_keyboard(event_id, is_recurring=bool(ev and ev.get('event_type') == 'recurring'))
+
 @router.callback_query(EventAction.filter(F.action == "edit_menu"))
 async def show_event_edit_menu(callback: CallbackQuery, state: FSMContext, callback_data: EventAction):
     if not await is_admin(callback.from_user.id):
@@ -779,7 +785,7 @@ async def show_event_edit_menu(callback: CallbackQuery, state: FSMContext, callb
     await state.update_data(event_id=event_id, activity_id=event['activity_id'])
     event_name = event['name'] or event['activity_name']
     info_text = LEXICON_RU["msg_event_edit_menu"].format(event_name=event_name)
-    keyboard = await get_event_edit_keyboard(event_id)
+    keyboard = await get_event_edit_keyboard(event_id, is_recurring=(event.get('event_type') == 'recurring'))
     await callback.message.edit_text(info_text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 
@@ -839,7 +845,7 @@ async def update_event_name(message: Message, state: FSMContext):
     event_id = data['event_id']
     new_name = message.text if message.text != '.' else None
     await db.update_event(event_id, name=new_name)
-    await message.answer(LEXICON_RU["msg_event_name_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+    await message.answer(LEXICON_RU["msg_event_name_updated"], reply_markup=await _get_event_edit_kb(event_id))
     await state.clear()
 
 @router.callback_query(EventEditAction.filter(F.action == "description"))
@@ -862,7 +868,7 @@ async def update_event_description(message: Message, state: FSMContext):
     event_id = data['event_id']
     new_desc = message.text if message.text != '.' else None
     await db.update_event(event_id, description=new_desc)
-    await message.answer(LEXICON_RU["msg_event_description_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+    await message.answer(LEXICON_RU["msg_event_description_updated"], reply_markup=await _get_event_edit_kb(event_id))
     await state.clear()
 
 @router.callback_query(EventEditAction.filter(F.action == "schedule"))
@@ -911,7 +917,7 @@ async def update_event_date(message: Message, state: FSMContext, scheduler: Asyn
         event = await db.get_event(event_id)
         if event:
             await schedule_event_jobs(event, bot, scheduler)
-        await message.answer(LEXICON_RU["msg_event_date_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+        await message.answer(LEXICON_RU["msg_event_date_updated"], reply_markup=await _get_event_edit_kb(event_id))
         await state.clear()
     except ValueError:
         await message.reply(LEXICON_RU["err_event_invalid_date_format"], parse_mode="HTML")
@@ -965,7 +971,7 @@ async def update_event_time(message: Message, state: FSMContext, scheduler: Asyn
         event = await db.get_event(event_id)
         if event:
             await schedule_event_jobs(event, bot, scheduler)
-        await message.answer(LEXICON_RU["msg_event_schedule_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+        await message.answer(LEXICON_RU["msg_event_schedule_updated"], reply_markup=await _get_event_edit_kb(event_id))
         await state.clear()
     except ValueError:
         await message.reply(LEXICON_RU["err_event_invalid_time_format"], parse_mode="HTML")
@@ -1000,7 +1006,7 @@ async def update_event_cost(message: Message, state: FSMContext):
         activity_id = data.get('activity_id')
         if activity_id == 1:
             await db.update_event(event_id, cost=str(new_cost), allow_manual_registration=False, single_cost=None)
-            await message.answer(LEXICON_RU["msg_event_cost_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+            await message.answer(LEXICON_RU["msg_event_cost_updated"], reply_markup=await _get_event_edit_kb(event_id))
             await state.clear()
         else:
             from app.keyboards import get_event_access_mode_keyboard
@@ -1034,7 +1040,7 @@ async def update_event_access_mode(callback: CallbackQuery, state: FSMContext, c
         await db.update_event(event_id, cost=new_cost, allow_manual_registration=False, single_cost=None)
         await callback.message.edit_text(
             LEXICON_RU["msg_event_cost_updated"],
-            reply_markup=await get_event_edit_keyboard(event_id),
+            reply_markup=await _get_event_edit_kb(event_id),
             parse_mode="HTML"
         )
         await state.clear()
@@ -1060,7 +1066,7 @@ async def update_event_single_cost(message: Message, state: FSMContext):
             allow_manual_registration=True,
             single_cost=str(single_cost)
         )
-        await message.answer(LEXICON_RU["msg_event_cost_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+        await message.answer(LEXICON_RU["msg_event_cost_updated"], reply_markup=await _get_event_edit_kb(event_id))
         await state.clear()
     except (InvalidOperation, ValueError):
         await message.reply(LEXICON_RU["err_event_invalid_cost"])
@@ -1083,7 +1089,7 @@ async def update_event_link(message: Message, state: FSMContext):
     data = await state.get_data()
     event_id = data['event_id']
     await db.update_event(event_id, link=message.text)
-    await message.answer(LEXICON_RU["msg_event_link_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+    await message.answer(LEXICON_RU["msg_event_link_updated"], reply_markup=await _get_event_edit_kb(event_id))
     await state.clear()
 
 @router.callback_query(EventEditAction.filter(F.action == "reminder"))
@@ -1134,7 +1140,7 @@ async def update_event_reminder_time_preset(callback: CallbackQuery, state: FSMC
             scheduler.remove_job(f"event_reminder_{event_id}")
         except Exception:
             pass
-        await callback.message.edit_text(LEXICON_RU["msg_event_reminder_disabled"], reply_markup=await get_event_edit_keyboard(event_id))
+        await callback.message.edit_text(LEXICON_RU["msg_event_reminder_disabled"], reply_markup=await _get_event_edit_kb(event_id))
         await state.clear()
 
 
@@ -1172,7 +1178,7 @@ async def update_event_reminder_time(message: Message, state: FSMContext, schedu
                 scheduler.remove_job(f"event_reminder_{event_id}")
             except Exception:
                 pass
-            await message.answer(LEXICON_RU["msg_event_reminder_disabled"], reply_markup=await get_event_edit_keyboard(event_id))
+            await message.answer(LEXICON_RU["msg_event_reminder_disabled"], reply_markup=await _get_event_edit_kb(event_id))
             await state.clear()
     except ValueError:
         await message.reply(LEXICON_RU["err_event_invalid_reminder_time"])
@@ -1191,7 +1197,7 @@ async def update_event_reminder_use_default(callback: CallbackQuery, state: FSMC
     remove_event_jobs(event_id, scheduler)
     if event:
         await schedule_event_jobs(event, callback.bot, scheduler)
-    await callback.message.edit_text(LEXICON_RU["msg_event_reminder_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+    await callback.message.edit_text(LEXICON_RU["msg_event_reminder_updated"], reply_markup=await _get_event_edit_kb(event_id))
     await state.clear()
 
 
@@ -1207,7 +1213,7 @@ async def update_event_reminder_text(message: Message, state: FSMContext, schedu
     remove_event_jobs(event_id, scheduler)
     if event:
         await schedule_event_jobs(event, bot, scheduler)
-    await message.answer(LEXICON_RU["msg_event_reminder_updated"], reply_markup=await get_event_edit_keyboard(event_id))
+    await message.answer(LEXICON_RU["msg_event_reminder_updated"], reply_markup=await _get_event_edit_kb(event_id))
     await state.clear()
 
 
@@ -1311,3 +1317,455 @@ async def process_grace_credit_click(callback: CallbackQuery, callback_data: Gra
             )
             await callback.message.edit_text(success_text, parse_mode="HTML", reply_markup=None)
             await callback.answer("✅ Кредит получен, участие подтверждено!")
+
+
+# --- ADMIN: SINGLE-OCCURRENCE SCHEDULE OVERRIDES (WEEKLY RESCHEDULE / CANCEL) ---
+
+def collect_schedule_override_slots(
+    events: list[dict],
+    week: int = 0,
+    now: datetime | None = None,
+) -> tuple[date, date, list[dict]]:
+    """
+    Собирает список вхождений регулярных событий на 7-дневное окно `week`
+    (0 = ближайшие 7 дней начиная с сегодня, 1 = следующая неделя и т.д.).
+    """
+    if now is None:
+        now = datetime.now(MOSCOW_TZ)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=MOSCOW_TZ)
+    else:
+        now = now.astimezone(MOSCOW_TZ)
+
+    week = max(0, min(int(week), 8))
+    start_date = now.date() + timedelta(days=7 * week)
+    end_date = start_date + timedelta(days=6)
+
+    slots: list[dict] = []
+    for ev in events:
+        if ev.get("event_type") != "recurring":
+            continue
+        entries = get_recurring_occurrence_entries(
+            weekday_val=ev.get("weekday"),
+            event_time=ev.get("event_time"),
+            start_date=start_date,
+            end_date_window=end_date,
+            event_end_date=ev.get("end_date"),
+            schedule_overrides=ev.get("schedule_overrides"),
+        )
+        ev_label = ev.get("name") or ev.get("activity_name") or f"Событие #{ev.get('id')}"
+        for ent in entries:
+            eff_dt = ent["effective_dt"]
+            base_dt = ent["base_dt"]
+            status = ent["status"]
+            # Скрываем уже прошедшие сегодняшние слоты (кроме перенесённых в будущее)
+            if status == "cancelled" and base_dt < now:
+                continue
+            if status != "cancelled" and eff_dt is not None and eff_dt < now:
+                continue
+            slots.append({
+                "event_id": int(ev["id"]),
+                "event_label": ev_label,
+                "original_date": ent["original_date"],
+                "base_dt": base_dt,
+                "effective_dt": eff_dt,
+                "status": status,
+            })
+
+    slots.sort(key=lambda s: (s["effective_dt"] or s["base_dt"], s["original_date"], s["event_id"]))
+    return start_date, end_date, slots
+
+
+async def _render_eso_list(
+    target: CallbackQuery | Message,
+    scope: str,
+    target_id: int,
+    week: int,
+):
+    """Отображает недельный список дат регулярных занятий для разового переноса/отмены."""
+    week = max(0, min(int(week), 8))
+    if scope == "act":
+        activity = await db.get_activity(target_id)
+        if not activity:
+            if isinstance(target, CallbackQuery):
+                await target.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+            return
+        events = await db.get_events_for_activity(target_id)
+        for ev in events:
+            ev.setdefault("activity_name", activity["name"])
+        title = html.escape(activity["name"])
+    else:
+        event = await db.get_event(target_id)
+        if not event:
+            if isinstance(target, CallbackQuery):
+                await target.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+            return
+        events = [event]
+        title = html.escape(event["name"] or event["activity_name"])
+
+    start_date, end_date, slots = collect_schedule_override_slots(events, week=week)
+    period_str = f"{start_date.strftime('%d.%m.%Y')} – {end_date.strftime('%d.%m.%Y')}"
+    text = LEXICON_RU["msg_eso_list_header"].format(title=title, period=period_str)
+    if not slots:
+        text += LEXICON_RU["msg_eso_list_empty"]
+
+    kb = get_schedule_overrides_list_keyboard(
+        slots=slots,
+        scope=scope,
+        target_id=target_id,
+        week=week,
+    )
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except TelegramBadRequest:
+            await target.message.answer(text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await target.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+async def _render_eso_item_card(
+    target: CallbackQuery | Message,
+    scope: str,
+    target_id: int,
+    event_id: int,
+    orig_date: date,
+    week: int,
+    notice_prefix: str = "",
+):
+    """Отображает карточку конкретного занятия (даты) с кнопками переноса/отмены/сброса."""
+    event = await db.get_event(event_id)
+    if not event or event.get("event_type") != "recurring" or event.get("event_time") is None:
+        if isinstance(target, CallbackQuery):
+            await target.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        else:
+            await target.answer(LEXICON_RU["err_event_not_found"])
+        return
+
+    base_dt = datetime.combine(orig_date, event["event_time"], tzinfo=MOSCOW_TZ)
+    overrides_map = normalize_schedule_overrides(event.get("schedule_overrides"))
+    ov = overrides_map.get(orig_date)
+
+    orig_wd = WEEKDAYS_SHORT_RU[orig_date.weekday()]
+    base_str = f"{orig_wd}, {orig_date.strftime('%d.%m.%Y')} в {base_dt.strftime('%H:%M')} ({MSK_LABEL})"
+
+    if ov and ov.get("is_cancelled"):
+        status = "cancelled"
+        status_str = "🚫 <b>Отменено на эту дату</b>"
+    elif ov and ov.get("new_datetime") is not None and ov["new_datetime"] != base_dt:
+        status = "rescheduled"
+        new_dt = ov["new_datetime"]
+        new_wd = WEEKDAYS_SHORT_RU[new_dt.weekday()]
+        status_str = f"🔄 <b>Перенесено на {new_wd}, {new_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})</b>"
+    else:
+        status = "normal"
+        status_str = "✅ По базовому расписанию"
+
+    event_name = html.escape(event["name"] or event["activity_name"] or "Событие")
+    body = LEXICON_RU["msg_eso_item_card"].format(
+        event_name=event_name,
+        base_str=base_str,
+        status_str=status_str,
+    )
+    text = f"{notice_prefix}\n\n{body}" if notice_prefix else body
+
+    kb = get_schedule_override_item_keyboard(
+        scope=scope,
+        target_id=target_id,
+        event_id=event_id,
+        orig_date=orig_date,
+        week=week,
+        status=status,
+    )
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except TelegramBadRequest:
+            await target.message.answer(text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await target.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+def _parse_orig_date_code(code: str) -> date | None:
+    try:
+        return datetime.strptime(code, "%Y%m%d").date()
+    except (ValueError, TypeError):
+        return None
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "list"))
+async def eso_list_handler(callback: CallbackQuery, state: FSMContext, callback_data: EventScheduleOverrideAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    await state.clear()
+    await _render_eso_list(callback, callback_data.scope, callback_data.target_id, callback_data.week)
+    await callback.answer()
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "pick"))
+async def eso_pick_handler(callback: CallbackQuery, state: FSMContext, callback_data: EventScheduleOverrideAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    await state.clear()
+    orig_date = _parse_orig_date_code(callback_data.orig_date)
+    if not orig_date:
+        await callback.answer("❌ Некорректная дата.", show_alert=True)
+        return
+    await _render_eso_item_card(
+        callback,
+        scope=callback_data.scope,
+        target_id=callback_data.target_id,
+        event_id=callback_data.event_id,
+        orig_date=orig_date,
+        week=callback_data.week,
+    )
+    await callback.answer()
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "time"))
+async def eso_prompt_time_handler(callback: CallbackQuery, state: FSMContext, callback_data: EventScheduleOverrideAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    orig_date = _parse_orig_date_code(callback_data.orig_date)
+    event = await db.get_event(callback_data.event_id)
+    if not orig_date or not event or event.get("event_time") is None:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    await state.set_state(EventEditStates.waiting_for_override_time)
+    await state.update_data(
+        eso_scope=callback_data.scope,
+        eso_target_id=callback_data.target_id,
+        eso_event_id=callback_data.event_id,
+        eso_orig_date=callback_data.orig_date,
+        eso_week=callback_data.week,
+    )
+    back_kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=EventScheduleOverrideAction(
+                action="pick",
+                scope=callback_data.scope,
+                target_id=callback_data.target_id,
+                event_id=callback_data.event_id,
+                orig_date=callback_data.orig_date,
+                week=callback_data.week,
+            ).pack(),
+        )
+    ]])
+    owd = WEEKDAYS_SHORT_RU[orig_date.weekday()]
+    text = LEXICON_RU["msg_eso_prompt_time"].format(
+        date_full=f"{owd}, {orig_date.strftime('%d.%m.%Y')}",
+        event_name=html.escape(event["name"] or event["activity_name"] or "Событие"),
+        base_time=event["event_time"].strftime("%H:%M"),
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=back_kb, parse_mode="HTML")
+    except TelegramBadRequest:
+        await callback.message.answer(text, reply_markup=back_kb, parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(EventEditStates.waiting_for_override_time)
+async def eso_save_time_handler(message: Message, state: FSMContext, scheduler: AsyncIOScheduler):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    try:
+        new_t = parse_reschedule_time(message.text or "")
+    except ValueError:
+        await message.reply(LEXICON_RU["err_eso_invalid_time"], parse_mode="HTML")
+        return
+
+    data = await state.get_data()
+    event_id = int(data["eso_event_id"])
+    scope = data["eso_scope"]
+    target_id = int(data["eso_target_id"])
+    week = int(data["eso_week"])
+    orig_date = _parse_orig_date_code(data["eso_orig_date"])
+    event = await db.get_event(event_id)
+    if not orig_date or not event or event.get("event_time") is None:
+        await state.clear()
+        await message.answer(LEXICON_RU["err_event_not_found"])
+        return
+
+    new_dt = datetime.combine(orig_date, new_t, tzinfo=MOSCOW_TZ)
+    if new_dt < datetime.now(MOSCOW_TZ):
+        await message.reply(LEXICON_RU["err_eso_past_datetime"], parse_mode="HTML")
+        return
+
+    base_dt = datetime.combine(orig_date, event["event_time"], tzinfo=MOSCOW_TZ)
+    if new_dt == base_dt:
+        await db.delete_event_schedule_override(event_id, orig_date)
+        notice = "✅ Время совпало с базовым — разовый перенос снят."
+    else:
+        await db.upsert_event_schedule_override(event_id, orig_date, new_datetime=new_dt, is_cancelled=False)
+        notice = f"✅ Время на {orig_date.strftime('%d.%m')} изменено на <b>{new_t.strftime('%H:%M')} ({MSK_LABEL})</b> и перепланировано."
+
+    updated_event = await db.get_event(event_id)
+    if updated_event:
+        await schedule_event_jobs(updated_event, message.bot, scheduler)
+
+    await state.clear()
+    await _render_eso_item_card(message, scope, target_id, event_id, orig_date, week, notice_prefix=notice)
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "move"))
+async def eso_prompt_move_handler(callback: CallbackQuery, state: FSMContext, callback_data: EventScheduleOverrideAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    orig_date = _parse_orig_date_code(callback_data.orig_date)
+    event = await db.get_event(callback_data.event_id)
+    if not orig_date or not event:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    await state.set_state(EventEditStates.waiting_for_override_datetime)
+    await state.update_data(
+        eso_scope=callback_data.scope,
+        eso_target_id=callback_data.target_id,
+        eso_event_id=callback_data.event_id,
+        eso_orig_date=callback_data.orig_date,
+        eso_week=callback_data.week,
+    )
+    back_kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=EventScheduleOverrideAction(
+                action="pick",
+                scope=callback_data.scope,
+                target_id=callback_data.target_id,
+                event_id=callback_data.event_id,
+                orig_date=callback_data.orig_date,
+                week=callback_data.week,
+            ).pack(),
+        )
+    ]])
+    owd = WEEKDAYS_SHORT_RU[orig_date.weekday()]
+    text = LEXICON_RU["msg_eso_prompt_datetime"].format(
+        date_full=f"{owd}, {orig_date.strftime('%d.%m.%Y')}",
+        event_name=html.escape(event["name"] or event["activity_name"] or "Событие"),
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=back_kb, parse_mode="HTML")
+    except TelegramBadRequest:
+        await callback.message.answer(text, reply_markup=back_kb, parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(EventEditStates.waiting_for_override_datetime)
+async def eso_save_move_handler(message: Message, state: FSMContext, scheduler: AsyncIOScheduler):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    orig_date = _parse_orig_date_code(data.get("eso_orig_date", ""))
+    if not orig_date:
+        await state.clear()
+        return
+
+    try:
+        new_dt = parse_reschedule_datetime(message.text or "", reference_date=orig_date)
+    except ValueError:
+        await message.reply(LEXICON_RU["err_eso_invalid_datetime"], parse_mode="HTML")
+        return
+
+    if new_dt < datetime.now(MOSCOW_TZ):
+        await message.reply(LEXICON_RU["err_eso_past_datetime"], parse_mode="HTML")
+        return
+
+    event_id = int(data["eso_event_id"])
+    scope = data["eso_scope"]
+    target_id = int(data["eso_target_id"])
+    week = int(data["eso_week"])
+    event = await db.get_event(event_id)
+    if not event or event.get("event_time") is None:
+        await state.clear()
+        await message.answer(LEXICON_RU["err_event_not_found"])
+        return
+
+    base_dt = datetime.combine(orig_date, event["event_time"], tzinfo=MOSCOW_TZ)
+    if new_dt == base_dt:
+        await db.delete_event_schedule_override(event_id, orig_date)
+        notice = "✅ Дата и время совпали с базовым расписанием — перенос снят."
+    else:
+        await db.upsert_event_schedule_override(event_id, orig_date, new_datetime=new_dt, is_cancelled=False)
+        nwd = WEEKDAYS_SHORT_RU[new_dt.weekday()]
+        notice = f"✅ Занятие перенесено на <b>{nwd}, {new_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})</b> и перепланировано."
+
+    updated_event = await db.get_event(event_id)
+    if updated_event:
+        await schedule_event_jobs(updated_event, message.bot, scheduler)
+
+    await state.clear()
+    await _render_eso_item_card(message, scope, target_id, event_id, orig_date, week, notice_prefix=notice)
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "cancel"))
+async def eso_cancel_occurrence_handler(
+    callback: CallbackQuery,
+    state: FSMContext,
+    callback_data: EventScheduleOverrideAction,
+    scheduler: AsyncIOScheduler,
+):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    await state.clear()
+    orig_date = _parse_orig_date_code(callback_data.orig_date)
+    if not orig_date:
+        await callback.answer("❌ Некорректная дата.", show_alert=True)
+        return
+
+    await db.upsert_event_schedule_override(callback_data.event_id, orig_date, new_datetime=None, is_cancelled=True)
+    updated_event = await db.get_event(callback_data.event_id)
+    if updated_event:
+        await schedule_event_jobs(updated_event, callback.bot, scheduler)
+
+    await _render_eso_item_card(
+        callback,
+        scope=callback_data.scope,
+        target_id=callback_data.target_id,
+        event_id=callback_data.event_id,
+        orig_date=orig_date,
+        week=callback_data.week,
+        notice_prefix=f"🚫 Занятие на {orig_date.strftime('%d.%m.%Y')} отменено. Следующие недели не затронуты.",
+    )
+    await callback.answer("🚫 Занятие отменено на эту дату")
+
+
+@router.callback_query(EventScheduleOverrideAction.filter(F.action == "restore"))
+async def eso_restore_occurrence_handler(
+    callback: CallbackQuery,
+    state: FSMContext,
+    callback_data: EventScheduleOverrideAction,
+    scheduler: AsyncIOScheduler,
+):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    await state.clear()
+    orig_date = _parse_orig_date_code(callback_data.orig_date)
+    if not orig_date:
+        await callback.answer("❌ Некорректная дата.", show_alert=True)
+        return
+
+    await db.delete_event_schedule_override(callback_data.event_id, orig_date)
+    updated_event = await db.get_event(callback_data.event_id)
+    if updated_event:
+        await schedule_event_jobs(updated_event, callback.bot, scheduler)
+
+    await _render_eso_item_card(
+        callback,
+        scope=callback_data.scope,
+        target_id=callback_data.target_id,
+        event_id=callback_data.event_id,
+        orig_date=orig_date,
+        week=callback_data.week,
+        notice_prefix=f"♻️ Занятие на {orig_date.strftime('%d.%m.%Y')} возвращено к базовому расписанию.",
+    )
+    await callback.answer("♻️ Возвращено к базовому расписанию")

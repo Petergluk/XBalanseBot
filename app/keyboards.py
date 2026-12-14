@@ -23,7 +23,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
-    EventEditAction, EventCreationAction, SettingsAction, TransferAction,
+    EventEditAction, EventCreationAction, EventScheduleOverrideAction, SettingsAction, TransferAction,
     ConfirmDeleteAction, OfferAction, HelpAction
 )
 from app.utils import get_next_run_time, format_weekdays, parse_weekdays
@@ -222,6 +222,7 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
             e.get('event_time'),
             e.get('last_run'),
             e.get('end_date'),
+            schedule_overrides=e.get('schedule_overrides'),
         ) is not None
     ]
 
@@ -229,7 +230,8 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
         event_name_display = event['name'] or activity_name
         next_run_dt = get_next_run_time(
             event['event_type'], event.get('event_date'), event.get('weekday'),
-            event.get('event_time'), event.get('last_run'), event.get('end_date')
+            event.get('event_time'), event.get('last_run'), event.get('end_date'),
+            schedule_overrides=event.get('schedule_overrides'),
         )
         if next_run_dt:
             short_date = next_run_dt.strftime("%d.%m")
@@ -245,6 +247,16 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_subscribe_all_events"], callback_data=ActivityAction(action="subscribe", activity_id=activity_id).pack()))
 
     if is_admin:
+        has_recurring = any(e.get('event_type') == 'recurring' for e in events)
+        if has_recurring:
+            builder.row(
+                InlineKeyboardButton(
+                    text=LEXICON_RU["btn_activity_schedule_overrides"],
+                    callback_data=EventScheduleOverrideAction(
+                        action="list", scope="act", target_id=activity_id, week=0
+                    ).pack(),
+                )
+            )
         builder.row(
             InlineKeyboardButton(text=LEXICON_RU["btn_edit"], callback_data=ActivityAction(action="edit_menu", activity_id=activity_id).pack()),
             InlineKeyboardButton(text=LEXICON_RU["btn_create_event"], callback_data=EventCreationAction(action="select_activity", activity_id=activity_id).pack()),
@@ -311,6 +323,7 @@ async def get_event_view_keyboard(
     registration_status: str,
     is_admin: bool,
     single_cost_str: str | None = None,
+    is_recurring: bool = False,
 ) -> InlineKeyboardMarkup:
     """
     Создает клавиатуру для просмотра события.
@@ -342,6 +355,15 @@ async def get_event_view_keyboard(
 
     # Блок администратора
     if is_admin:
+        if is_recurring:
+            builder.row(
+                InlineKeyboardButton(
+                    text=LEXICON_RU["btn_event_schedule_override"],
+                    callback_data=EventScheduleOverrideAction(
+                        action="list", scope="ev", target_id=event_id, event_id=event_id, week=0
+                    ).pack(),
+                )
+            )
         admin_buttons = [
             InlineKeyboardButton(text=LEXICON_RU["btn_edit"], callback_data=EventAction(action="edit_menu", event_id=event_id).pack()),
             InlineKeyboardButton(text=LEXICON_RU["btn_delete"], callback_data=EventAction(action="delete_confirm", event_id=event_id).pack())
@@ -373,6 +395,7 @@ async def get_events_keyboard(events: list) -> InlineKeyboardMarkup:
             event.get('event_time'),
             event.get('last_run'),
             event.get('end_date'),
+            schedule_overrides=event.get('schedule_overrides'),
         )
 
         if not next_run: continue # Пропускаем события без будущих запусков
@@ -393,7 +416,7 @@ async def get_event_details_keyboard(event_id: int) -> InlineKeyboardMarkup:
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_events"], callback_data=GeneralAction(action="back_to_events").pack()))
     return builder.as_markup()
 
-async def get_event_edit_keyboard(event_id: int) -> InlineKeyboardMarkup:
+async def get_event_edit_keyboard(event_id: int, is_recurring: bool = False) -> InlineKeyboardMarkup:
     """Создает клавиатуру с опциями редактирования для события."""
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -408,7 +431,171 @@ async def get_event_edit_keyboard(event_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=LEXICON_RU["btn_event_link"], callback_data=EventEditAction(action="link", event_id=event_id).pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_event_reminder"], callback_data=EventEditAction(action="reminder", event_id=event_id).pack())
     )
+    if is_recurring:
+        builder.row(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_event_schedule_override"],
+                callback_data=EventScheduleOverrideAction(
+                    action="list", scope="ev", target_id=event_id, event_id=event_id, week=0
+                ).pack(),
+            )
+        )
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_event_view"], callback_data=EventAction(action="view_in_activity", event_id=event_id).pack()))
+    return builder.as_markup()
+
+
+def get_schedule_overrides_list_keyboard(
+    slots: list[dict],
+    scope: str,
+    target_id: int,
+    week: int,
+    max_week: int = 8,
+) -> InlineKeyboardMarkup:
+    """Клавиатура со списком конкретных дат регулярных занятий на выбранную неделю."""
+    from app.utils import WEEKDAYS_SHORT_RU
+    builder = InlineKeyboardBuilder()
+
+    for slot in slots:
+        orig_d = slot["original_date"]
+        base_dt = slot["base_dt"]
+        eff_dt = slot["effective_dt"]
+        status = slot["status"]
+        ev_id = int(slot["event_id"])
+        ev_label = slot.get("event_label") or ""
+        orig_wd = WEEKDAYS_SHORT_RU[orig_d.weekday()]
+        orig_short = f"{orig_wd} {orig_d.strftime('%d.%m')}"
+        base_t = base_dt.strftime("%H:%M")
+
+        if status == "cancelled":
+            btn_text = f"🚫 {orig_short} · {base_t} (отменено)"
+        elif status == "rescheduled" and eff_dt is not None:
+            if eff_dt.date() == orig_d:
+                btn_text = f"🔄 {orig_short} · {eff_dt.strftime('%H:%M')} (было {base_t})"
+            else:
+                new_wd = WEEKDAYS_SHORT_RU[eff_dt.weekday()]
+                btn_text = f"🔄 {orig_short} → {new_wd} {eff_dt.strftime('%d.%m %H:%M')}"
+        else:
+            btn_text = f"📌 {orig_short} · {base_t}"
+
+        if scope == "act" and ev_label:
+            short_ev = ev_label[:22] + ("…" if len(ev_label) > 22 else "")
+            btn_text = f"{btn_text} · {short_ev}"
+
+        builder.row(
+            InlineKeyboardButton(
+                text=btn_text,
+                callback_data=EventScheduleOverrideAction(
+                    action="pick",
+                    scope=scope,
+                    target_id=target_id,
+                    event_id=ev_id,
+                    orig_date=orig_d.strftime("%Y%m%d"),
+                    week=week,
+                ).pack(),
+            )
+        )
+
+    nav_row = []
+    if week > 0:
+        nav_row.append(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_eso_prev_week"],
+                callback_data=EventScheduleOverrideAction(
+                    action="list", scope=scope, target_id=target_id,
+                    event_id=target_id if scope == "ev" else 0, week=week - 1
+                ).pack(),
+            )
+        )
+    if week < max_week:
+        nav_row.append(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_eso_next_week"],
+                callback_data=EventScheduleOverrideAction(
+                    action="list", scope=scope, target_id=target_id,
+                    event_id=target_id if scope == "ev" else 0, week=week + 1
+                ).pack(),
+            )
+        )
+    if nav_row:
+        builder.row(*nav_row)
+
+    if scope == "act":
+        builder.row(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_back_to_activity"],
+                callback_data=ActivityAction(action="view", activity_id=target_id).pack(),
+            )
+        )
+    else:
+        builder.row(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_back_to_event_view"],
+                callback_data=EventAction(action="view_in_activity", event_id=target_id).pack(),
+            )
+        )
+    return builder.as_markup()
+
+
+def get_schedule_override_item_keyboard(
+    scope: str,
+    target_id: int,
+    event_id: int,
+    orig_date: date,
+    week: int,
+    status: str,
+) -> InlineKeyboardMarkup:
+    """Клавиатура действий для одной конкретной даты регулярного события."""
+    builder = InlineKeyboardBuilder()
+    orig_code = orig_date.strftime("%Y%m%d")
+    date_short = orig_date.strftime("%d.%m")
+
+    builder.row(
+        InlineKeyboardButton(
+            text=LEXICON_RU["btn_eso_change_time"].format(date_short=date_short),
+            callback_data=EventScheduleOverrideAction(
+                action="time", scope=scope, target_id=target_id,
+                event_id=event_id, orig_date=orig_code, week=week
+            ).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=LEXICON_RU["btn_eso_move_datetime"],
+            callback_data=EventScheduleOverrideAction(
+                action="move", scope=scope, target_id=target_id,
+                event_id=event_id, orig_date=orig_code, week=week
+            ).pack(),
+        )
+    )
+    if status != "cancelled":
+        builder.row(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_eso_cancel_occ"],
+                callback_data=EventScheduleOverrideAction(
+                    action="cancel", scope=scope, target_id=target_id,
+                    event_id=event_id, orig_date=orig_code, week=week
+                ).pack(),
+            )
+        )
+    if status in ("rescheduled", "cancelled"):
+        builder.row(
+            InlineKeyboardButton(
+                text=LEXICON_RU["btn_eso_restore_occ"],
+                callback_data=EventScheduleOverrideAction(
+                    action="restore", scope=scope, target_id=target_id,
+                    event_id=event_id, orig_date=orig_code, week=week
+                ).pack(),
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text=LEXICON_RU["btn_eso_back_to_list"],
+            callback_data=EventScheduleOverrideAction(
+                action="list", scope=scope, target_id=target_id,
+                event_id=target_id if scope == "ev" else 0, week=week
+            ).pack(),
+        )
+    )
     return builder.as_markup()
 
 def get_weekday_keyboard(selected_weekdays: list[int] = None) -> InlineKeyboardMarkup:
@@ -650,12 +837,45 @@ def get_welcome_group_prompt_keyboard(
     return builder.as_markup()
 
 
-def get_offer_group_keyboard(offer_id: int, price) -> InlineKeyboardMarkup:
-    """Создает клавиатуру для объявления в группе с кнопками Купить, Изменить и Снять с публикации."""
-    from app.config import CURRENCY_SYMBOL
+def get_offer_type_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура выбора типа объявления: Предложение или Запрос."""
     builder = InlineKeyboardBuilder()
-    btn_text = LEXICON_RU["btn_buy_offer"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
-    builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="buy", offer_id=offer_id).pack()))
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_offer_type_offer"], callback_data="offer_type:offer"),
+        InlineKeyboardButton(text=LEXICON_RU["btn_offer_type_request"], callback_data="offer_type:request"),
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack()),
+    )
+    return builder.as_markup()
+
+
+def get_request_budget_skip_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура выбора бюджета «По договорённости» при создании запроса."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_skip_request_budget"], callback_data="offer_req_budget_zero"),
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack()),
+    )
+    return builder.as_markup()
+
+
+def get_offer_group_keyboard(offer_id: int, price, offer_type: str = "offer") -> InlineKeyboardMarkup:
+    """Создает клавиатуру для объявления в группе: Купить (для предложения) или Откликнуться (для запроса), Изменить и Снять."""
+    from app.config import CURRENCY_SYMBOL
+    from decimal import Decimal
+    builder = InlineKeyboardBuilder()
+    if offer_type == "request":
+        if Decimal(str(price or 0)) > 0:
+            btn_text = LEXICON_RU["btn_respond_request_price"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
+        else:
+            btn_text = LEXICON_RU["btn_respond_request"]
+        builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="respond", offer_id=offer_id).pack()))
+    else:
+        btn_text = LEXICON_RU["btn_buy_offer"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
+        builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="buy", offer_id=offer_id).pack()))
     builder.row(
         InlineKeyboardButton(text="✏️ Изменить", callback_data=OfferAction(action="edit", offer_id=offer_id).pack()),
         InlineKeyboardButton(text="❌ Снять с публикации", callback_data=OfferAction(action="cancel", offer_id=offer_id).pack()),

@@ -28,7 +28,7 @@
 """
 import logging
 import asyncio
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -49,10 +49,12 @@ from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID
 from app.lexicon import LEXICON_RU
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
-    ConfirmDeleteAction
+    EventScheduleOverrideAction, ConfirmDeleteAction
 )
 from app.utils import (
-    is_admin, format_amount, get_next_run_time, format_weekdays, safe_format_template
+    is_admin, format_amount, get_next_run_time, get_next_run_info,
+    get_recurring_occurrence_entries, format_weekdays, safe_format_template,
+    MOSCOW_TZ, WEEKDAYS_SHORT_RU,
 )
 
 router = Router()
@@ -98,6 +100,7 @@ async def show_activities_list(target: Message | CallbackQuery):
             e.get('event_time'),
             e.get('last_run'),
             e.get('end_date'),
+            schedule_overrides=e.get('schedule_overrides'),
         ) is not None
     )
 
@@ -153,6 +156,7 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
             e.get('event_time'),
             e.get('last_run'),
             e.get('end_date'),
+            schedule_overrides=e.get('schedule_overrides'),
         ) is not None
     )
     if not actual_events_count:
@@ -216,15 +220,26 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             await target.answer(LEXICON_RU["err_event_not_found"])
         return
 
-    next_run_dt = get_next_run_time(
+    is_recurring = (event['event_type'] == 'recurring')
+    next_run_dt, is_next_rescheduled, _ = get_next_run_info(
         event['event_type'], event.get('event_date'), event.get('weekday'),
-        event.get('event_time'), event.get('last_run'), event.get('end_date')
+        event.get('event_time'), event.get('last_run'), event.get('end_date'),
+        schedule_overrides=event.get('schedule_overrides'),
     )
 
     if not next_run_dt:
         text = LEXICON_RU["msg_event_no_future_runs"]
         kb = InlineKeyboardBuilder()
         if user_is_admin:
+            if is_recurring:
+                kb.row(
+                    InlineKeyboardButton(
+                        text=LEXICON_RU["btn_event_schedule_override"],
+                        callback_data=EventScheduleOverrideAction(
+                            action="list", scope="ev", target_id=event_id, event_id=event_id, week=0
+                        ).pack(),
+                    )
+                )
             kb.row(
                 InlineKeyboardButton(text="✏️ Редактировать", callback_data=EventAction(action="edit_menu", event_id=event_id).pack()),
                 InlineKeyboardButton(text="🗑️ Удалить", callback_data=EventAction(action="delete_confirm", event_id=event_id).pack())
@@ -248,8 +263,43 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
     schedule_str = LEXICON_RU["msg_event_schedule_not_determined"]
     if event['event_type'] == 'single' and event['event_date']:
         schedule_str = LEXICON_RU["msg_event_schedule_single"].format(date_str=event['event_date'].strftime('%d.%m.%Y в %H:%M'), msk_label=MSK_LABEL)
-    elif event['event_type'] == 'recurring' and event['weekday'] is not None and event['event_time'] is not None:
-        schedule_str = LEXICON_RU["msg_event_schedule_recurring"].format(weekdays=format_weekdays(event['weekday']), time_str=event['event_time'].strftime('%H:%M'), msk_label=MSK_LABEL, next_date_str=next_run_dt.strftime('%d.%m.%Y'))
+    elif is_recurring and event['weekday'] is not None and event['event_time'] is not None:
+        if is_next_rescheduled:
+            next_label = f"{next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL}) 🔄 перенесено"
+        else:
+            next_label = next_run_dt.strftime('%d.%m.%Y')
+        schedule_str = LEXICON_RU["msg_event_schedule_recurring"].format(
+            weekdays=format_weekdays(event['weekday']),
+            time_str=event['event_time'].strftime('%H:%M'),
+            msk_label=MSK_LABEL,
+            next_date_str=next_label,
+        )
+        now_msk = datetime.now(MOSCOW_TZ)
+        upcoming_entries = get_recurring_occurrence_entries(
+            weekday_val=event.get('weekday'),
+            event_time=event.get('event_time'),
+            start_date=now_msk.date(),
+            end_date_window=now_msk.date() + timedelta(days=14),
+            event_end_date=event.get('end_date'),
+            schedule_overrides=event.get('schedule_overrides'),
+        )
+        exc_lines = []
+        for ent in upcoming_entries:
+            if ent["status"] == "rescheduled" and ent["effective_dt"] and ent["effective_dt"] >= now_msk:
+                orig_d = ent["original_date"]
+                eff_dt = ent["effective_dt"]
+                owd = WEEKDAYS_SHORT_RU[orig_d.weekday()]
+                if eff_dt.date() == orig_d:
+                    exc_lines.append(f"  • {owd} {orig_d.strftime('%d.%m')}: в {eff_dt.strftime('%H:%M')} ({MSK_LABEL})")
+                else:
+                    nwd = WEEKDAYS_SHORT_RU[eff_dt.weekday()]
+                    exc_lines.append(f"  • {owd} {orig_d.strftime('%d.%m')} → {nwd} {eff_dt.strftime('%d.%m в %H:%M')} ({MSK_LABEL})")
+            elif ent["status"] == "cancelled" and ent["base_dt"] >= now_msk:
+                orig_d = ent["original_date"]
+                owd = WEEKDAYS_SHORT_RU[orig_d.weekday()]
+                exc_lines.append(f"  • {owd} {orig_d.strftime('%d.%m')} — отменено")
+        if exc_lines:
+            schedule_str += "\n📌 Изменения на ближайшие 2 недели:\n" + "\n".join(exc_lines)
 
     sub_cost_str = format_amount(event['cost'])
     allow_single = bool(event.get('allow_manual_registration'))
@@ -284,6 +334,15 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
 
         keyboard_builder = InlineKeyboardBuilder()
         if user_is_admin:
+            if is_recurring:
+                keyboard_builder.row(
+                    InlineKeyboardButton(
+                        text=LEXICON_RU["btn_event_schedule_override"],
+                        callback_data=EventScheduleOverrideAction(
+                            action="list", scope="ev", target_id=event_id, event_id=event_id, week=0
+                        ).pack(),
+                    )
+                )
             keyboard_builder.row(
                 InlineKeyboardButton(text="✏️ Редактировать", callback_data=EventAction(action="edit_menu", event_id=event_id).pack()),
                 InlineKeyboardButton(text="🗑️ Удалить", callback_data=EventAction(action="delete_confirm", event_id=event_id).pack())
@@ -313,7 +372,8 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             next_run_date,
             status,
             user_is_admin,
-            single_cost_str=f"{single_cost_str} {CURRENCY_SYMBOL}"
+            single_cost_str=f"{single_cost_str} {CURRENCY_SYMBOL}",
+            is_recurring=is_recurring,
         )
     full_text = "\n".join(text_parts)
     if isinstance(target, CallbackQuery):

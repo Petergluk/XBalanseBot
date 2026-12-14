@@ -18,6 +18,8 @@ from app.lexicon import LEXICON_RU
 from app.callbacks import OfferAction, GeneralAction
 from app.states import OfferCreationStates, OfferEditStates
 from app.keyboards import (
+    get_offer_type_keyboard,
+    get_request_budget_skip_keyboard,
     get_offer_group_keyboard,
     get_offer_confirm_keyboard,
     get_offer_draft_edit_keyboard,
@@ -82,6 +84,48 @@ def _safe_offer_desc_html(desc: Optional[str]) -> str:
     return "".join(parts)
 
 
+def _format_budget_label(price) -> str:
+    val = Decimal(str(price or 0))
+    if val <= 0:
+        return "по договорённости"
+    return f"{format_amount(val)} {CURRENCY_SYMBOL}"
+
+
+def _build_offer_card_text(
+    *,
+    offer_type: str,
+    title: str,
+    description: Optional[str],
+    price,
+    seller_username: str,
+    quantity: int,
+    expires_str: str,
+) -> str:
+    escaped_title = escape(title or "")
+    escaped_desc = _safe_offer_desc_html(description) if description else ""
+    desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
+    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if int(quantity or 1) > 1 else ""
+    expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
+    if offer_type == "request":
+        return LEXICON_RU["msg_request_card"].format(
+            title=escaped_title,
+            desc_part=desc_part,
+            budget_label=_format_budget_label(price),
+            seller_username=escape(seller_username),
+            quantity_part=quantity_part,
+            expiry_part=expiry_part,
+        )
+    return LEXICON_RU["msg_offer_card"].format(
+        title=escaped_title,
+        desc_part=desc_part,
+        price=format_amount(Decimal(str(price or 0))),
+        currency_symbol=CURRENCY_SYMBOL,
+        seller_username=escape(seller_username),
+        quantity_part=quantity_part,
+        expiry_part=expiry_part,
+    )
+
+
 async def save_message_ids(state: FSMContext, *msg_ids: int):
     data = await state.get_data()
     capped = add_message_ids_to_state(data, *msg_ids)
@@ -122,14 +166,12 @@ async def cmd_offer_creation(message: Message, state: FSMContext):
 
     await state.clear()
     prompt = await message.answer(
-        LEXICON_RU["msg_offer_prompt_title"],
+        LEXICON_RU["msg_offer_choose_type"],
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
-        ]])
+        reply_markup=get_offer_type_keyboard()
     )
     await state.update_data(message_ids=[message.message_id, prompt.message_id])
-    await state.set_state(OfferCreationStates.waiting_for_title)
+    await state.set_state(OfferCreationStates.waiting_for_offer_type)
 
 
 @router.callback_query(GeneralAction.filter(F.action == "menu_create_offer"))
@@ -139,21 +181,32 @@ async def start_offer_creation(callback: CallbackQuery, state: FSMContext, bot: 
     if not user:
         await callback.answer("❌ Сначала запустите бота в ЛС!", show_alert=True)
         return
-        
+
     await state.clear()
-    
-    # Запрашиваем название
     prompt = await callback.message.answer(
-        LEXICON_RU["msg_offer_prompt_title"],
+        LEXICON_RU["msg_offer_choose_type"],
+        parse_mode="HTML",
+        reply_markup=get_offer_type_keyboard()
+    )
+    message_ids = [callback.message.message_id, prompt.message_id]
+    await state.update_data(message_ids=message_ids)
+    await state.set_state(OfferCreationStates.waiting_for_offer_type)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"offer_type:offer", "offer_type:request"}), OfferCreationStates.waiting_for_offer_type)
+async def process_offer_type_selection(callback: CallbackQuery, state: FSMContext):
+    offer_type = callback.data.split(":", 1)[1]
+    await state.update_data(offer_type=offer_type)
+    title_prompt_key = "msg_request_prompt_title" if offer_type == "request" else "msg_offer_prompt_title"
+    prompt = await callback.message.answer(
+        LEXICON_RU[title_prompt_key],
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
         ]])
     )
-    
-    # Сохраняем ID сообщений для очистки
-    message_ids = [callback.message.message_id, prompt.message_id]
-    await state.update_data(message_ids=message_ids)
+    await save_message_ids(state, prompt.message_id)
     await state.set_state(OfferCreationStates.waiting_for_title)
     await callback.answer()
 
@@ -173,8 +226,10 @@ async def process_offer_title(message: Message, state: FSMContext, bot: Bot):
     await state.update_data(title=title)
     
     # Запрашиваем описание
+    cur_data = await state.get_data()
+    desc_prompt_key = "msg_request_prompt_desc" if cur_data.get("offer_type") == "request" else "msg_offer_prompt_desc"
     prompt = await message.answer(
-        LEXICON_RU["msg_offer_prompt_desc"],
+        LEXICON_RU[desc_prompt_key],
         parse_mode="HTML",
         reply_markup=get_offer_desc_skip_keyboard()
     )
@@ -185,15 +240,13 @@ async def process_offer_title(message: Message, state: FSMContext, bot: Bot):
 @router.callback_query(GeneralAction.filter(F.action == "skip_desc"), OfferCreationStates.waiting_for_description)
 async def process_offer_desc_skip(callback: CallbackQuery, state: FSMContext, bot: Bot):
     await state.update_data(description=None)
-    
-    # Запрашиваем цену
-    prompt = await callback.message.answer(
-        LEXICON_RU["msg_offer_prompt_price"].format(currency_symbol=CURRENCY_SYMBOL),
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
-        ]])
-    )
+    cur_data = await state.get_data()
+    is_request = cur_data.get("offer_type") == "request"
+    price_text = LEXICON_RU["msg_request_prompt_price"] if is_request else LEXICON_RU["msg_offer_prompt_price"].format(currency_symbol=CURRENCY_SYMBOL)
+    price_kb = get_request_budget_skip_keyboard() if is_request else InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
+    ]])
+    prompt = await callback.message.answer(price_text, parse_mode="HTML", reply_markup=price_kb)
     await save_message_ids(state, callback.message.message_id, prompt.message_id)
     await state.set_state(OfferCreationStates.waiting_for_price)
     await callback.answer()
@@ -217,37 +270,69 @@ async def process_offer_desc(message: Message, state: FSMContext, bot: Bot):
     formatted_desc = _clean_offer_html(message.html_text or escape(desc))
     await state.update_data(description=formatted_desc)
     
-    # Запрашиваем цену
-    prompt = await message.answer(
-        LEXICON_RU["msg_offer_prompt_price"].format(currency_symbol=CURRENCY_SYMBOL),
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
-        ]])
-    )
+    # Запрашиваем цену / вознаграждение
+    cur_data = await state.get_data()
+    is_request = cur_data.get("offer_type") == "request"
+    price_text = LEXICON_RU["msg_request_prompt_price"] if is_request else LEXICON_RU["msg_offer_prompt_price"].format(currency_symbol=CURRENCY_SYMBOL)
+    price_kb = get_request_budget_skip_keyboard() if is_request else InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
+    ]])
+    prompt = await message.answer(price_text, parse_mode="HTML", reply_markup=price_kb)
     await save_message_ids(state, message.message_id, prompt.message_id)
     await state.set_state(OfferCreationStates.waiting_for_price)
 
-# --- Ввод цены ---
+# --- Ввод цены / вознаграждения ---
+@router.callback_query(F.data == "offer_req_budget_zero", OfferCreationStates.waiting_for_price)
+async def process_request_budget_zero(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(price="0", quantity=1)
+    prompt = await callback.message.answer(
+        LEXICON_RU["msg_offer_prompt_duration"],
+        parse_mode="HTML",
+        reply_markup=get_offer_duration_skip_keyboard()
+    )
+    await save_message_ids(state, callback.message.message_id, prompt.message_id)
+    await state.set_state(OfferCreationStates.waiting_for_duration)
+    await callback.answer()
+
+
 @router.message(OfferCreationStates.waiting_for_price)
 async def process_offer_price(message: Message, state: FSMContext, bot: Bot):
     from app.utils import validate_amount
-    try:
-        price = validate_amount(message.text or "")
-    except ValueError:
-        # Ошибка ввода цены
-        prompt = await message.answer(
-            LEXICON_RU["err_offer_price_invalid"],
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+    cur_data = await state.get_data()
+    is_request = cur_data.get("offer_type") == "request"
+    raw_txt = (message.text or "").strip()
+
+    if is_request and raw_txt == "0":
+        price = Decimal("0")
+    else:
+        try:
+            price = validate_amount(raw_txt)
+        except ValueError:
+            err_kb = get_request_budget_skip_keyboard() if is_request else InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
             ]])
+            prompt = await message.answer(
+                LEXICON_RU["err_offer_price_invalid"],
+                reply_markup=err_kb
+            )
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+
+    await state.update_data(price=str(price))
+
+    if is_request:
+        # Для запроса по умолчанию 1 исполнитель (при желании можно поменять через «✏️ Изменить» в предпросмотре)
+        await state.update_data(quantity=1)
+        prompt = await message.answer(
+            LEXICON_RU["msg_offer_prompt_duration"],
+            parse_mode="HTML",
+            reply_markup=get_offer_duration_skip_keyboard()
         )
         await save_message_ids(state, message.message_id, prompt.message_id)
+        await state.set_state(OfferCreationStates.waiting_for_duration)
         return
-        
-    await state.update_data(price=str(price))
-    
-    # Запрашиваем количество
+
+    # Запрашиваем количество (для Предложения)
     prompt = await message.answer(
         LEXICON_RU["msg_offer_prompt_quantity"],
         parse_mode="HTML",
@@ -357,29 +442,22 @@ async def show_offer_preview(chat_id: int, state: FSMContext, bot: Bot):
     photo_id = data.get('photo_id')
     message_ids = data.get('message_ids', [])
     
-    escaped_title = escape(title)
-    escaped_desc = _safe_offer_desc_html(description) if description else ""
-    desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
-    
+    offer_type = data.get('offer_type', 'offer')
     user = await db.get_user(telegram_id=chat_id)
     raw_seller_username = user['username'] if user and user['username'] else f"id{chat_id}"
-    seller_username = escape(raw_seller_username)
-    
-    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if quantity > 1 else ""
-    
+
     from datetime import datetime, timedelta
     expires_dt = datetime.now() + timedelta(days=duration_days)
     expires_str = expires_dt.strftime("%d.%m.%Y")
-    expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
-    
-    card_text = LEXICON_RU["msg_offer_card"].format(
-        title=escaped_title,
-        desc_part=desc_part,
+
+    card_text = _build_offer_card_text(
+        offer_type=offer_type,
+        title=title,
+        description=description,
         price=price,
-        currency_symbol=CURRENCY_SYMBOL,
-        seller_username=seller_username,
-        quantity_part=quantity_part,
-        expiry_part=expiry_part
+        seller_username=raw_seller_username,
+        quantity=quantity,
+        expires_str=expires_str,
     )
     
     preview_text = LEXICON_RU["msg_offer_preview_header"] + card_text + LEXICON_RU["msg_offer_preview_confirm"]
@@ -468,14 +546,15 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
     photo_id = data.get('photo_id')
     quantity = data.get('quantity', 1)
     duration_days = data.get('duration_days', 14)
-    
+    offer_type = data.get('offer_type', 'offer')
+
     user_id = callback.from_user.id
     user = await db.get_user(telegram_id=user_id)
     if not user:
         await callback.answer("Ошибка пользователя.")
         return
-        
-    # 1. Создаем предложение в базе данных
+
+    # 1. Создаем предложение или запрос в базе данных
     try:
         offer_id = await db.create_offer(
             seller_telegram_id=user_id,
@@ -484,7 +563,8 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
             price=price,
             photo_id=photo_id,
             quantity=quantity,
-            duration_days=duration_days
+            duration_days=duration_days,
+            offer_type=offer_type
         )
     except Exception as e:
         logger.error(f"Error creating offer: {e}")
@@ -498,25 +578,19 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
     offer = await db.get_offer(offer_id)
     expires_str = offer['expires_at'].strftime("%d.%m.%Y")
     
-    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if quantity > 1 else ""
-    expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
-    
     escaped_title = escape(title)
-    escaped_desc = _safe_offer_desc_html(description) if description else ""
-    desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
     raw_seller_username = user['username'] if user['username'] else f"id{user_id}"
-    seller_username = escape(raw_seller_username)
-    card_text = LEXICON_RU["msg_offer_card"].format(
-        title=escaped_title,
-        desc_part=desc_part,
+    card_text = _build_offer_card_text(
+        offer_type=offer_type,
+        title=title,
+        description=description,
         price=price,
-        currency_symbol=CURRENCY_SYMBOL,
-        seller_username=seller_username,
-        quantity_part=quantity_part,
-        expiry_part=expiry_part
+        seller_username=raw_seller_username,
+        quantity=quantity,
+        expires_str=expires_str,
     )
-    
-    keyboard = get_offer_group_keyboard(offer_id, price)
+
+    keyboard = get_offer_group_keyboard(offer_id, price, offer_type=offer_type)
     
     # Получаем ID топика для биржи обмена
     market_thread_str = await db.get_setting("market_thread_id")
@@ -783,14 +857,20 @@ async def process_offer_cancel_in_group(callback: CallbackQuery, callback_data: 
         await callback.answer("❌ Снять объявление может только автор или администратор.", show_alert=True)
         return
 
-    seller = await db.get_user(user_id=offer['seller_id'])
-    raw_seller_username = seller['username'] if seller and seller.get('username') else f"id{offer['seller_id']}"
-    cancelled_text = LEXICON_RU["msg_offer_card_cancelled"].format(
-        title=escape(offer['title']),
-        seller_username=escape(raw_seller_username),
-        price=offer['price'],
-        currency_symbol=CURRENCY_SYMBOL
-    )
+    raw_seller_username = offer.get('seller_username') or f"id{offer.get('seller_telegram_id') or offer['seller_id']}"
+    if offer.get('offer_type') == 'request':
+        cancelled_text = LEXICON_RU["msg_request_card_cancelled"].format(
+            title=escape(offer['title']),
+            seller_username=escape(raw_seller_username),
+            budget_label=_format_budget_label(offer['price']),
+        )
+    else:
+        cancelled_text = LEXICON_RU["msg_offer_card_cancelled"].format(
+            title=escape(offer['title']),
+            seller_username=escape(raw_seller_username),
+            price=offer['price'],
+            currency_symbol=CURRENCY_SYMBOL
+        )
     try:
         if callback.message.photo:
             await bot.edit_message_caption(
@@ -971,12 +1051,15 @@ async def process_offer_draft_edit_value(message: Message, state: FSMContext, bo
         await state.update_data(description=_clean_offer_html(message.html_text or escape(raw)))
     elif field == "price":
         from app.utils import validate_amount
-        try:
-            price = validate_amount(raw)
-        except ValueError:
-            prompt = await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
-            await save_message_ids(state, message.message_id, prompt.message_id)
-            return
+        if data.get("offer_type") == "request" and raw == "0":
+            price = Decimal("0")
+        else:
+            try:
+                price = validate_amount(raw)
+            except ValueError:
+                prompt = await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
+                await save_message_ids(state, message.message_id, prompt.message_id)
+                return
         await state.update_data(price=str(price))
     elif field == "quantity":
         try:
@@ -1008,24 +1091,17 @@ async def process_offer_draft_edit_value(message: Message, state: FSMContext, bo
 # =============================================================================
 
 def _format_live_offer_card(offer: dict) -> str:
-    escaped_title = escape(offer["title"] or "")
-    description = offer.get("description")
-    escaped_desc = _safe_offer_desc_html(description) if description else ""
-    desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
-    quantity = int(offer.get("quantity") or 1)
-    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if quantity > 1 else ""
     expires_at = offer.get("expires_at")
     expires_str = expires_at.strftime("%d.%m.%Y") if expires_at else "—"
-    expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
     raw_seller = offer.get("seller_username") or f"id{offer.get('seller_telegram_id') or offer.get('seller_id')}"
-    return LEXICON_RU["msg_offer_card"].format(
-        title=escaped_title,
-        desc_part=desc_part,
-        price=offer["price"],
-        currency_symbol=CURRENCY_SYMBOL,
-        seller_username=escape(raw_seller),
-        quantity_part=quantity_part,
-        expiry_part=expiry_part,
+    return _build_offer_card_text(
+        offer_type=offer.get("offer_type") or "offer",
+        title=offer.get("title") or "",
+        description=offer.get("description"),
+        price=offer.get("price"),
+        seller_username=raw_seller,
+        quantity=int(offer.get("quantity") or 1),
+        expires_str=expires_str,
     )
 
 
@@ -1052,7 +1128,7 @@ async def _sync_offer_group_message(bot: Bot, offer: dict) -> tuple[bool, Option
         return True, None
 
     card_text = _format_live_offer_card(offer)
-    keyboard = get_offer_group_keyboard(offer["id"], offer["price"])
+    keyboard = get_offer_group_keyboard(offer["id"], offer["price"], offer_type=offer.get("offer_type") or "offer")
 
     if offer.get("photo_id"):
         try:
@@ -1299,11 +1375,14 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
         update_kwargs["description"] = _clean_offer_html(message.html_text or escape(raw))
     elif field == "price":
         from app.utils import validate_amount
-        try:
-            update_kwargs["price"] = validate_amount(raw)
-        except ValueError:
-            await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
-            return
+        if offer.get("offer_type") == "request" and raw == "0":
+            update_kwargs["price"] = Decimal("0")
+        else:
+            try:
+                update_kwargs["price"] = validate_amount(raw)
+            except ValueError:
+                await message.answer(LEXICON_RU["err_offer_price_invalid"], reply_markup=back_kb)
+                return
     elif field == "quantity":
         try:
             qty = int(raw)
@@ -1362,3 +1441,237 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
         reply_markup=get_offer_live_edit_keyboard(offer_id),
         parse_mode="HTML",
     )
+
+
+# =============================================================================
+# ОТКЛИК НА ЗАПРОС (🔎 ЗАПРОС) И ПОДТВЕРЖДЕНИЕ ИСПОЛНИТЕЛЯ АВТОРОМ
+# =============================================================================
+
+@router.callback_query(OfferAction.filter(F.action == "respond"))
+async def process_request_respond(callback: CallbackQuery, callback_data: OfferAction, bot: Bot):
+    """Участник нажал «🙋 Откликнуться» под постом-запросом в группе."""
+    responder_tg_id = callback.from_user.id
+    offer_id = callback_data.offer_id
+
+    responder = await db.get_user(telegram_id=responder_tg_id)
+    if not responder:
+        await callback.answer("❌ Сначала запустите бота в личных сообщениях (/start)!", show_alert=True)
+        return
+
+    offer = await db.get_offer(offer_id)
+    if not offer:
+        await callback.answer(LEXICON_RU["err_offer_not_found"], show_alert=True)
+        return
+    if offer["status"] == "sold":
+        await callback.answer("ℹ️ По этому запросу исполнитель уже найден.", show_alert=True)
+        return
+    if offer["status"] == "cancelled":
+        await callback.answer("❌ Этот запрос снят с публикации.", show_alert=True)
+        return
+    if offer.get("expires_at"):
+        from datetime import datetime, timezone
+        if datetime.now(timezone.utc) > offer["expires_at"]:
+            await callback.answer("❌ Срок действия этого запроса истёк.", show_alert=True)
+            return
+    if offer["seller_telegram_id"] == responder_tg_id:
+        await callback.answer("❌ Вы не можете откликнуться на собственный запрос!", show_alert=True)
+        return
+
+    author_tg_id = offer["seller_telegram_id"]
+    author_username = escape(offer.get("seller_username") or f"id{author_tg_id}")
+    responder_username = escape(responder.get("username") or callback.from_user.username or f"id{responder_tg_id}")
+    escaped_title = escape(offer["title"] or "")
+    price = Decimal(str(offer.get("price") or 0))
+
+    if price > 0:
+        accept_label = f"✅ Выбрать @{responder_username} и перевести {format_amount(price)} {CURRENCY_SYMBOL}"
+        extra_hint = (
+            f"Вы можете сначала списаться с @{responder_username} в личке и обсудить детали, "
+            f"а когда договоритесь — нажмите кнопку ниже, чтобы закрыть запрос и перевести <b>{format_amount(price)} {CURRENCY_SYMBOL}</b>:"
+        )
+    else:
+        accept_label = f"✅ Выбрать @{responder_username} (закрыть запрос)"
+        extra_hint = (
+            f"Спишитесь с @{responder_username} в личке, чтобы договориться об условиях "
+            f"(отблагодарить можно через <code>/send @{responder_username} сумма</code>), или закройте запрос кнопкой ниже:"
+        )
+
+    dm_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=accept_label, callback_data=f"req_accept:{offer_id}:{responder_tg_id}")],
+        [InlineKeyboardButton(text="❌ Не подходит", callback_data=f"req_decline:{offer_id}:{responder_tg_id}")],
+    ])
+    dm_text = (
+        f"🙋 <b>Новый отклик на ваш запрос «{escaped_title}»!</b>\n\n"
+        f"Готов(а) помочь: @{responder_username}\n\n"
+        f"{extra_hint}"
+    )
+
+    author_notified = True
+    try:
+        await bot.send_message(chat_id=author_tg_id, text=dm_text, reply_markup=dm_kb, parse_mode="HTML")
+    except Exception as e:
+        logger.warning(f"Could not notify request author {author_tg_id}: {e}")
+        author_notified = False
+
+    if author_notified:
+        await callback.answer(
+            f"✅ Ваш отклик отправлен автору @{offer.get('seller_username') or author_tg_id}! Можете также написать в ЛС.",
+            show_alert=True,
+        )
+        try:
+            await bot.send_message(
+                chat_id=responder_tg_id,
+                text=(
+                    f"🙋 Вы откликнулись на запрос <b>«{escaped_title}»</b> от @{author_username}.\n"
+                    f"Автор получил уведомление — вы можете написать ему напрямую в личку, чтобы обсудить детали!"
+                ),
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+    else:
+        await callback.answer(
+            f"⚠️ Не удалось написать автору в ЛС. Напишите @{offer.get('seller_username') or author_tg_id} напрямую!",
+            show_alert=True,
+        )
+
+
+@router.callback_query(F.data.startswith("req_decline:"))
+async def process_request_decline(callback: CallbackQuery):
+    try:
+        await callback.message.edit_text(
+            "👌 Отклик отклонён. Запрос остаётся открытым в группе для других участников.",
+            reply_markup=None,
+        )
+    except TelegramBadRequest:
+        pass
+    await callback.answer("Отклик скрыт")
+
+
+@router.callback_query(F.data.startswith("req_accept:"))
+async def process_request_accept(callback: CallbackQuery, bot: Bot):
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not (parts[1].isdigit() and parts[2].isdigit()):
+        await callback.answer()
+        return
+
+    offer_id = int(parts[1])
+    responder_tg_id = int(parts[2])
+    author_tg_id = callback.from_user.id
+
+    try:
+        res = await db.execute_request_fulfillment(offer_id, author_tg_id, responder_tg_id)
+    except ValueError as e:
+        err = str(e)
+        if err == "insufficient_funds":
+            await callback.answer(LEXICON_RU["err_offer_insufficient_funds"], show_alert=True)
+        elif err == "offer_already_sold":
+            await callback.answer("ℹ️ По этому запросу исполнитель уже выбран.", show_alert=True)
+        elif err == "offer_already_cancelled":
+            await callback.answer("❌ Этот запрос уже снят с публикации.", show_alert=True)
+        elif err == "offer_expired":
+            await callback.answer("❌ Срок действия этого запроса истёк.", show_alert=True)
+        elif err == "not_request_author":
+            await callback.answer("❌ Подтвердить исполнителя может только автор запроса.", show_alert=True)
+        else:
+            logger.error(f"Request fulfillment error: {err}")
+            await callback.answer("❌ Не удалось подтвердить исполнителя.", show_alert=True)
+        return
+    except Exception as e:
+        logger.error(f"Unexpected request fulfillment error: {e}", exc_info=True)
+        await callback.answer("❌ Произошла непредвиденная ошибка.", show_alert=True)
+        return
+
+    offer = res["offer"]
+    author = res["author"]
+    responder = res["responder"]
+    price = res["price"]
+    remaining_qty = res["remaining_quantity"]
+
+    author_username = escape(author.get("username") or f"id{author['telegram_id']}")
+    responder_username = escape(responder.get("username") or f"id{responder['telegram_id']}")
+    escaped_title = escape(offer["title"] or "")
+    budget_label = _format_budget_label(price)
+
+    # Обновляем пост в группе
+    chat_id = offer.get("chat_id")
+    message_id = offer.get("message_id")
+    if chat_id and message_id:
+        if remaining_qty > 0:
+            full_offer = await db.get_offer(offer_id)
+            if full_offer:
+                await _sync_offer_group_message(bot, full_offer)
+        else:
+            fulfilled_text = LEXICON_RU["msg_request_card_fulfilled"].format(
+                title=escaped_title,
+                author_username=author_username,
+                responder_username=responder_username,
+                budget_label=budget_label,
+            )
+            try:
+                if offer.get("photo_id"):
+                    try:
+                        await bot.edit_message_caption(
+                            chat_id=chat_id,
+                            message_id=message_id,
+                            caption=fulfilled_text,
+                            parse_mode="HTML",
+                            reply_markup=None,
+                        )
+                    except TelegramBadRequest as e:
+                        if "there is no caption" in str(e).lower():
+                            await bot.edit_message_text(
+                                chat_id=chat_id,
+                                message_id=message_id,
+                                text=fulfilled_text,
+                                parse_mode="HTML",
+                                reply_markup=None,
+                            )
+                else:
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        text=fulfilled_text,
+                        parse_mode="HTML",
+                        reply_markup=None,
+                    )
+            except Exception as e:
+                logger.warning(f"Could not update fulfilled request message in group: {e}")
+
+    # Обновляем сообщение в ЛС автора
+    pay_note = (
+        f"💰 Переведено <b>{format_amount(price)} {CURRENCY_SYMBOL}</b> пользователю @{responder_username}."
+        if price > 0
+        else f"🤝 Вознаграждение по договорённости (перевести можно через <code>/send @{responder_username} сумма</code>)."
+    )
+    try:
+        await callback.message.edit_text(
+            f"✅ <b>Исполнитель по запросу «{escaped_title}» подтверждён!</b>\n\n"
+            f"👤 Исполнитель: @{responder_username}\n"
+            f"{pay_note}\n"
+            f"Пост в группе обновлён.",
+            parse_mode="HTML",
+            reply_markup=None,
+        )
+    except TelegramBadRequest:
+        pass
+    await callback.answer("✅ Исполнитель подтверждён!")
+
+    # Уведомляем исполнителя в ЛС
+    resp_pay_note = (
+        f"💰 Вам начислено: <b>{format_amount(price)} {CURRENCY_SYMBOL}</b>"
+        if price > 0
+        else "🤝 Вознаграждение — по договорённости с автором."
+    )
+    try:
+        await bot.send_message(
+            chat_id=responder["telegram_id"],
+            text=(
+                f"🎉 <b>Автор @{author_username} выбрал вас исполнителем по запросу «{escaped_title}»!</b>\n"
+                f"{resp_pay_note}\n\n"
+                f"Свяжитесь с @{author_username} в личных сообщениях, чтобы договориться о встрече."
+            ),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning(f"Could not notify accepted responder {responder['telegram_id']}: {e}")

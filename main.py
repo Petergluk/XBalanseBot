@@ -183,7 +183,7 @@ async def private_chat_restriction_middleware(handler, event, data: dict):
     elif is_callback:
         if event.message and event.message.chat and event.message.chat.type in ('group', 'supergroup'):
             data_str = event.data or ""
-            blocked_prefixes = ("gen:", "act:", "act_edit:", "evt:", "evt_edit:", "evt_create:", "set:", "tx:", "del:")
+            blocked_prefixes = ("gen:", "act:", "act_edit:", "evt:", "evt_edit:", "evt_create:", "eso:", "set:", "tx:", "del:")
             if data_str.startswith(blocked_prefixes):
                 await event.answer(
                     "❌ Это действие доступно только в личных сообщениях с ботом.",

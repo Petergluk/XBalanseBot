@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID, MAIN_GROUP_ID
 from app.database import db
-from app.utils import format_amount, parse_weekdays
+from app.utils import format_amount, normalize_schedule_overrides, parse_weekdays
 
 logger = logging.getLogger(__name__)
 
@@ -57,20 +57,57 @@ def collect_weekly_occurrences(
             event_time = event.get("event_time")
             end_date = event.get("end_date")
             last_run = event.get("last_run")
-            last_run_date = last_run.date() if isinstance(last_run, datetime) else last_run
+            last_run_dt = None
+            if isinstance(last_run, datetime):
+                last_run_dt = last_run.replace(tzinfo=MOSCOW_TZ) if last_run.tzinfo is None else last_run.astimezone(MOSCOW_TZ)
             if not weekdays or not event_time:
                 continue
-            for offset in range(days + 1):
-                candidate_date = now.date() + timedelta(days=offset)
-                if candidate_date.weekday() not in weekdays:
+
+            overrides_map = normalize_schedule_overrides(event.get("schedule_overrides"))
+            scan_start = now.date() - timedelta(days=14)
+            scan_end = now.date() + timedelta(days=days + 14)
+
+            candidate_orig_dates = set()
+            cur_d = scan_start
+            while cur_d <= scan_end:
+                if cur_d.weekday() in weekdays and (end_date is None or cur_d <= end_date):
+                    candidate_orig_dates.add(cur_d)
+                cur_d += timedelta(days=1)
+
+            for orig_d, ov in overrides_map.items():
+                if orig_d.weekday() not in weekdays:
                     continue
-                if end_date and candidate_date > end_date:
+                if end_date is not None and orig_d > end_date:
                     continue
-                if last_run_date and candidate_date == last_run_date:
+                if not ov.get("is_cancelled") and ov.get("new_datetime") is not None:
+                    candidate_orig_dates.add(orig_d)
+
+            for orig_d in sorted(candidate_orig_dates):
+                base_dt = datetime.combine(orig_d, event_time, tzinfo=MOSCOW_TZ)
+                ov = overrides_map.get(orig_d)
+                if ov and ov.get("is_cancelled"):
                     continue
-                candidate_dt = datetime.combine(candidate_date, event_time, tzinfo=MOSCOW_TZ)
+                if ov and ov.get("new_datetime") is not None:
+                    candidate_dt = ov["new_datetime"]
+                    is_rescheduled = (candidate_dt != base_dt)
+                else:
+                    candidate_dt = base_dt
+                    is_rescheduled = False
+
+                if last_run_dt is not None:
+                    delta_since_last = (candidate_dt - last_run_dt).total_seconds()
+                    if -300 <= delta_since_last <= 60:
+                        continue
+                elif isinstance(last_run, type(now.date())) and not isinstance(last_run, datetime):
+                    if candidate_dt.date() == last_run:
+                        continue
+
                 if now <= candidate_dt <= week_ahead:
-                    occurrences.append((candidate_dt, event))
+                    ev_payload = dict(event)
+                    if is_rescheduled:
+                        ev_payload["_is_rescheduled"] = True
+                        ev_payload["_original_date"] = orig_d
+                    occurrences.append((candidate_dt, ev_payload))
 
     occurrences.sort(key=lambda item: (item[0], int(item[1].get("id") or 0)))
     return occurrences
@@ -150,7 +187,8 @@ def format_weekly_digest_html(
         else:
             meta = f'по подписке: {sub_label} · <a href="{link_url}">Записаться →</a>'
 
-        entry = f"{day_header}\n• <b>{time_str} МСК</b> — <b>{title}</b>{act_suffix}\n  {meta}"
+        resched_badge = " <i>(перенесено)</i>" if event.get("_is_rescheduled") else ""
+        entry = f"{day_header}\n• <b>{time_str} МСК</b> — <b>{title}</b>{act_suffix}{resched_badge}\n  {meta}"
         candidate_len = sum(len(part) for part in lines) + len(entry)
         if candidate_len > max_body_len:
             truncated_count = len(occurrences) - idx

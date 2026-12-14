@@ -233,58 +233,272 @@ async def ensure_user_exists(telegram_id: int, username: str | None, is_bot: boo
 
     return False
 
-def get_next_run_time(
-    event_type: str, 
-    event_date: datetime | None, 
-    weekday_val: str | int | None, 
+def normalize_schedule_overrides(schedule_overrides: list[dict] | None) -> dict[date, dict]:
+    """Преобразует список разовых исключений расписания в словарь {original_date: override_dict}."""
+    result: dict[date, dict] = {}
+    if not schedule_overrides:
+        return result
+    for ov in schedule_overrides:
+        if not isinstance(ov, dict):
+            continue
+        orig_d = ov.get("original_date")
+        if isinstance(orig_d, datetime):
+            orig_d = orig_d.date()
+        elif isinstance(orig_d, str):
+            try:
+                orig_d = date.fromisoformat(orig_d)
+            except ValueError:
+                continue
+        if not isinstance(orig_d, date):
+            continue
+
+        new_dt = ov.get("new_datetime")
+        if isinstance(new_dt, str):
+            try:
+                new_dt = datetime.fromisoformat(new_dt)
+            except ValueError:
+                new_dt = None
+        if isinstance(new_dt, datetime):
+            new_dt = new_dt.replace(tzinfo=MOSCOW_TZ) if new_dt.tzinfo is None else new_dt.astimezone(MOSCOW_TZ)
+        else:
+            new_dt = None
+
+        result[orig_d] = {
+            "original_date": orig_d,
+            "new_datetime": new_dt,
+            "is_cancelled": bool(ov.get("is_cancelled")),
+        }
+    return result
+
+
+def get_recurring_occurrence_entries(
+    weekday_val: str | int | None,
+    event_time: time | None,
+    start_date: date,
+    end_date_window: date,
+    event_end_date: date | None = None,
+    schedule_overrides: list[dict] | None = None,
+) -> list[dict]:
+    """
+    Возвращает все вхождения регулярного события для базовых дат в [start_date..end_date_window],
+    плюс любые перенесённые вхождения, чья новая дата попала в это окно.
+    Каждый элемент: {original_date, base_dt, effective_dt, status ('normal'|'rescheduled'|'cancelled')}.
+    """
+    weekdays = parse_weekdays(weekday_val)
+    if not weekdays or event_time is None:
+        return []
+
+    overrides_map = normalize_schedule_overrides(schedule_overrides)
+    candidate_orig_dates: set[date] = set()
+
+    cur_d = start_date
+    while cur_d <= end_date_window:
+        if cur_d.weekday() in weekdays and (event_end_date is None or cur_d <= event_end_date):
+            candidate_orig_dates.add(cur_d)
+        cur_d += timedelta(days=1)
+
+    # Учитываем переносы из соседних недель, чья новая дата попала в окно [start_date..end_date_window]
+    for orig_d, ov in overrides_map.items():
+        if orig_d.weekday() not in weekdays:
+            continue
+        if event_end_date is not None and orig_d > event_end_date:
+            continue
+        new_dt = ov.get("new_datetime")
+        if not ov.get("is_cancelled") and new_dt is not None:
+            if start_date <= new_dt.date() <= end_date_window:
+                candidate_orig_dates.add(orig_d)
+
+    entries: list[dict] = []
+    for orig_d in sorted(candidate_orig_dates):
+        base_dt = datetime.combine(orig_d, event_time, tzinfo=MOSCOW_TZ)
+        ov = overrides_map.get(orig_d)
+        if ov and ov.get("is_cancelled"):
+            entries.append({
+                "original_date": orig_d,
+                "base_dt": base_dt,
+                "effective_dt": None,
+                "status": "cancelled",
+            })
+        elif ov and ov.get("new_datetime") is not None:
+            new_dt = ov["new_datetime"]
+            status = "normal" if new_dt == base_dt else "rescheduled"
+            entries.append({
+                "original_date": orig_d,
+                "base_dt": base_dt,
+                "effective_dt": new_dt,
+                "status": status,
+            })
+        else:
+            entries.append({
+                "original_date": orig_d,
+                "base_dt": base_dt,
+                "effective_dt": base_dt,
+                "status": "normal",
+            })
+
+    entries.sort(key=lambda item: (item["effective_dt"] or item["base_dt"], item["original_date"]))
+    return entries
+
+
+def get_next_run_info(
+    event_type: str,
+    event_date: datetime | None,
+    weekday_val: str | int | None,
     event_time: time | None,
     last_run: datetime | None = None,
     end_date: date | None = None,
-) -> datetime | None:
+    schedule_overrides: list[dict] | None = None,
+    now: datetime | None = None,
+) -> tuple[datetime | None, bool, date | None]:
     """
-    Вычисляет следующую дату и время для события на основе его типа и расписания.
-    Всегда возвращает aware datetime в Europe/Moscow.
-    Поддерживает мульти-дни недели для recurring (например '0,2,4').
+    Вычисляет ближайший запуск события с учётом разовых переносов/отмен.
+    Возвращает кортеж: (next_run_dt, is_rescheduled, original_date).
     """
-    now = datetime.now(MOSCOW_TZ)
+    if now is None:
+        now = datetime.now(MOSCOW_TZ)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=MOSCOW_TZ)
+    else:
+        now = now.astimezone(MOSCOW_TZ)
 
     if event_type == 'single':
-        if event_date and event_date >= now:
-            return event_date
-        return None
+        if event_date:
+            ev_dt = event_date.replace(tzinfo=MOSCOW_TZ) if event_date.tzinfo is None else event_date.astimezone(MOSCOW_TZ)
+            if ev_dt >= now:
+                return ev_dt, False, ev_dt.date()
+        return None, False, None
 
     if event_type == 'recurring' and weekday_val is not None and event_time is not None:
         weekdays = parse_weekdays(weekday_val)
         if not weekdays:
-            return None
-            
-        today_weekday = now.weekday()
-        
-        best_target_dt = None
-        min_days_ahead = -1
+            return None, False, None
 
-        for wd in weekdays:
-            days_ahead = wd - today_weekday
-            if days_ahead < 0:
-                days_ahead += 7
-            elif days_ahead == 0:
-                # Если время уже наступило или прошло, переносим этот день на следующую неделю.
-                event_dt_today = datetime.combine(now.date(), event_time, tzinfo=MOSCOW_TZ)
-                if now > event_dt_today:
-                    days_ahead = 7
-            
-            # Находим минимальное положительное окно ожидания
-            if min_days_ahead == -1 or days_ahead < min_days_ahead:
-                min_days_ahead = days_ahead
+        overrides_map = normalize_schedule_overrides(schedule_overrides)
+        scan_start = now.date() - timedelta(days=14)
+        scan_end = now.date() + timedelta(days=60)
+        if end_date is not None and end_date < scan_end:
+            scan_end = end_date
 
-        if min_days_ahead != -1:
-            target_date = now.date() + timedelta(days=min_days_ahead)
-            if end_date and target_date > end_date:
-                return None
-            best_target_dt = datetime.combine(target_date, event_time).replace(tzinfo=MOSCOW_TZ)
-            return best_target_dt
+        candidate_orig_dates: set[date] = set()
+        if scan_start <= scan_end:
+            cur_d = scan_start
+            while cur_d <= scan_end:
+                if cur_d.weekday() in weekdays:
+                    candidate_orig_dates.add(cur_d)
+                cur_d += timedelta(days=1)
 
-    return None
+        for orig_d, ov in overrides_map.items():
+            if orig_d.weekday() not in weekdays:
+                continue
+            if end_date is not None and orig_d > end_date:
+                continue
+            if not ov.get("is_cancelled") and ov.get("new_datetime") is not None and ov["new_datetime"] >= now:
+                candidate_orig_dates.add(orig_d)
+
+        best: tuple[datetime, bool, date] | None = None
+        for orig_d in candidate_orig_dates:
+            base_dt = datetime.combine(orig_d, event_time, tzinfo=MOSCOW_TZ)
+            ov = overrides_map.get(orig_d)
+            if ov and ov.get("is_cancelled"):
+                continue
+            if ov and ov.get("new_datetime") is not None:
+                eff_dt = ov["new_datetime"]
+                is_resched = (eff_dt != base_dt)
+            else:
+                eff_dt = base_dt
+                is_resched = False
+
+            if eff_dt < now:
+                continue
+            if best is None or eff_dt < best[0]:
+                best = (eff_dt, is_resched, orig_d)
+
+        if best is not None:
+            return best
+
+    return None, False, None
+
+
+def get_next_run_time(
+    event_type: str,
+    event_date: datetime | None,
+    weekday_val: str | int | None,
+    event_time: time | None,
+    last_run: datetime | None = None,
+    end_date: date | None = None,
+    schedule_overrides: list[dict] | None = None,
+    now: datetime | None = None,
+) -> datetime | None:
+    """
+    Вычисляет следующую дату и время для события на основе его типа, расписания
+    и разовых переносов/отмен конкретных дат.
+    Всегда возвращает aware datetime в Europe/Moscow.
+    Поддерживает мульти-дни недели для recurring (например '0,2,4').
+    """
+    next_dt, _, _ = get_next_run_info(
+        event_type=event_type,
+        event_date=event_date,
+        weekday_val=weekday_val,
+        event_time=event_time,
+        last_run=last_run,
+        end_date=end_date,
+        schedule_overrides=schedule_overrides,
+        now=now,
+    )
+    return next_dt
+
+
+def parse_reschedule_time(raw_text: str) -> time:
+    """Парсит время ЧЧ:ММ (поддерживает 9:30 и 09:30). Бросает ValueError при ошибке."""
+    cleaned = (raw_text or "").strip().replace(".", ":")
+    parts = cleaned.split(":")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError("Invalid time format")
+    hh, mm = int(parts[0]), int(parts[1])
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise ValueError("Time out of range")
+    return time(hh, mm)
+
+
+def parse_reschedule_datetime(raw_text: str, reference_date: date) -> datetime:
+    """
+    Парсит дату и время для разового переноса события в Europe/Moscow.
+    Поддерживает форматы:
+      - 'ДД.ММ.ГГГГ ЧЧ:ММ' (например '25.12.2026 18:30')
+      - 'ДД.ММ ЧЧ:ММ' (например '25.12 18:30', год подбирается автоматически, включая переход через Новый год)
+    """
+    cleaned = " ".join((raw_text or "").strip().split())
+    parts = cleaned.split(" ")
+    if len(parts) != 2:
+        raise ValueError("Expected date and time")
+    date_part, time_part = parts[0].replace(",", ".").replace("/", "."), parts[1]
+    parsed_time = parse_reschedule_time(time_part)
+
+    date_pieces = date_part.split(".")
+    if len(date_pieces) == 3:
+        if not all(p.isdigit() for p in date_pieces):
+            raise ValueError("Invalid full date")
+        dd, mm, yyyy = int(date_pieces[0]), int(date_pieces[1]), int(date_pieces[2])
+        if yyyy < 100:
+            yyyy += 2000
+        target_d = date(yyyy, mm, dd)
+    elif len(date_pieces) == 2:
+        if not all(p.isdigit() for p in date_pieces):
+            raise ValueError("Invalid short date")
+        dd, mm = int(date_pieces[0]), int(date_pieces[1])
+        candidates = []
+        for yr in (reference_date.year - 1, reference_date.year, reference_date.year + 1):
+            try:
+                candidates.append(date(yr, mm, dd))
+            except ValueError:
+                continue
+        if not candidates:
+            raise ValueError("Invalid calendar date")
+        target_d = min(candidates, key=lambda d: abs((d - reference_date).days))
+    else:
+        raise ValueError("Invalid date format")
+
+    return datetime.combine(target_d, parsed_time, tzinfo=MOSCOW_TZ)
 
 def add_message_ids_to_state(data: dict, *msg_ids: int) -> list:
     """Helper for limiting message_ids in state to prevent memory leak."""

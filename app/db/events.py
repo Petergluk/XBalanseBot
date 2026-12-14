@@ -1,7 +1,7 @@
 # app/db/events.py
 import logging
 from typing import Any, Dict, List, Optional
-from datetime import date
+from datetime import date, datetime
 from psycopg.rows import dict_row
 from app.db.base import BaseRepository
 
@@ -9,6 +9,36 @@ logger = logging.getLogger(__name__)
 
 class EventRepository(BaseRepository):
     """Репозиторий для работы с событиями и оверрайдами регистраций."""
+
+    async def _attach_schedule_overrides(self, conn, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Прикрепляет актуальные разовые переносы/отмены дат к словарям событий."""
+        if not events:
+            return events
+        event_ids = [int(e['id']) for e in events if e.get('id') is not None]
+        if not event_ids:
+            for e in events:
+                e['schedule_overrides'] = []
+            return events
+
+        overrides_by_event: Dict[int, List[Dict[str, Any]]] = {eid: [] for eid in event_ids}
+        try:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute("""
+                    SELECT id, event_id, original_date, new_datetime, is_cancelled
+                    FROM event_schedule_overrides
+                    WHERE event_id = ANY(%s)
+                      AND (original_date >= CURRENT_DATE - INTERVAL '14 days' OR new_datetime >= NOW() - INTERVAL '1 day')
+                    ORDER BY original_date ASC
+                """, (event_ids,))
+                rows = await cur.fetchall()
+            for row in rows:
+                overrides_by_event.setdefault(int(row['event_id']), []).append(row)
+        except Exception as err:
+            logger.debug(f"Could not load event_schedule_overrides: {err}")
+
+        for e in events:
+            e['schedule_overrides'] = overrides_by_event.get(int(e['id']), []) if e.get('id') is not None else []
+        return events
 
     async def get_all_events(self) -> List[Dict[str, Any]]:
         async with self.pool.connection() as conn:
@@ -19,7 +49,8 @@ class EventRepository(BaseRepository):
                     FROM events e JOIN activities a ON e.activity_id = a.id
                     WHERE e.is_active = TRUE
                 """)
-                return await cur.fetchall()
+                rows = await cur.fetchall()
+            return await self._attach_schedule_overrides(conn, rows)
 
     async def get_event(self, event_id: int) -> Optional[Dict[str, Any]]:
         async with self.pool.connection() as conn:
@@ -30,7 +61,11 @@ class EventRepository(BaseRepository):
                     FROM events e JOIN activities a ON e.activity_id = a.id
                     WHERE e.id = %s
                 """, (event_id,))
-                return await cur.fetchone()
+                row = await cur.fetchone()
+            if not row:
+                return None
+            await self._attach_schedule_overrides(conn, [row])
+            return row
 
     async def get_events_for_activity(self, activity_id: int) -> List[Dict[str, Any]]:
         async with self.pool.connection() as conn:
@@ -39,7 +74,8 @@ class EventRepository(BaseRepository):
                     "SELECT * FROM events WHERE activity_id = %s AND is_active = TRUE ORDER BY event_type, event_date, weekday, event_time",
                     (activity_id,)
                 )
-                return await cur.fetchall()
+                rows = await cur.fetchall()
+            return await self._attach_schedule_overrides(conn, rows)
 
     async def create_event(self, **kwargs) -> int:
         valid_columns = {
@@ -137,4 +173,44 @@ class EventRepository(BaseRepository):
             await conn.execute(
                 "DELETE FROM event_registration_overrides WHERE user_id = %s AND event_id = %s AND override_date = %s",
                 (user['id'], event_id, override_date)
+            )
+
+    async def get_event_schedule_overrides(self, event_id: int) -> List[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT id, event_id, original_date, new_datetime, is_cancelled
+                    FROM event_schedule_overrides
+                    WHERE event_id = %s
+                    ORDER BY original_date ASC
+                    """,
+                    (event_id,)
+                )
+                return await cur.fetchall()
+
+    async def upsert_event_schedule_override(
+        self,
+        event_id: int,
+        original_date: date,
+        new_datetime: Optional[datetime] = None,
+        is_cancelled: bool = False,
+    ):
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO event_schedule_overrides (event_id, original_date, new_datetime, is_cancelled)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (event_id, original_date) DO UPDATE
+                SET new_datetime = EXCLUDED.new_datetime,
+                    is_cancelled = EXCLUDED.is_cancelled
+                """,
+                (event_id, original_date, new_datetime, bool(is_cancelled))
+            )
+
+    async def delete_event_schedule_override(self, event_id: int, original_date: date):
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "DELETE FROM event_schedule_overrides WHERE event_id = %s AND original_date = %s",
+                (event_id, original_date)
             )

@@ -142,3 +142,20 @@ class DonateAction(CallbackData, prefix="don"):
     action: str
     author_id: int
     post_id: int = 0
+
+class EventScheduleOverrideAction(CallbackData, prefix="eso"):
+    """
+    Колбэк для разовых переносов и отмен отдельных дат регулярных событий.
+    `action`: 'list', 'pick', 'time', 'move', 'cancel', 'restore'
+    `scope`: 'ev' (одно событие) или 'act' (вся активность)
+    `target_id`: event_id (при scope='ev') или activity_id (при scope='act')
+    `event_id`: ID конкретного события
+    `orig_date`: базовая дата занятия в формате 'YYYYMMDD'
+    `week`: смещение 7-дневного окна (0 = ближайшая неделя, 1 = следующая и т.д.)
+    """
+    action: str
+    scope: str = "ev"
+    target_id: int = 0
+    event_id: int = 0
+    orig_date: str = ""
+    week: int = 0

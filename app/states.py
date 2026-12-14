@@ -104,6 +104,8 @@ class EventEditStates(StatesGroup):
     waiting_for_new_link = State()
     waiting_for_new_reminder_time = State()
     waiting_for_new_reminder_text = State()
+    waiting_for_override_time = State()
+    waiting_for_override_datetime = State()
 
 class BroadcastStates(StatesGroup):
     """
@@ -137,6 +139,7 @@ class OfferCreationStates(StatesGroup):
     Состояния для FSM создания нового объявления о продаже/обмене.
     data: `message_ids`, `title`, `description`, `price`, `quantity`, `duration_days`, `photo_id`, `confirm_msg_id`
     """
+    waiting_for_offer_type = State()
     waiting_for_title = State()
     waiting_for_description = State()
     waiting_for_price = State()

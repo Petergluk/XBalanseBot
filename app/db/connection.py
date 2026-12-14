@@ -89,6 +89,18 @@ class ConnectionManager(BaseRepository):
                 """)
 
                 await cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_reminder_minutes INTEGER DEFAULT NULL")
+                await cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS offer_type VARCHAR(16) NOT NULL DEFAULT 'offer'")
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS event_schedule_overrides (
+                        id SERIAL PRIMARY KEY,
+                        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                        original_date DATE NOT NULL,
+                        new_datetime TIMESTAMPTZ DEFAULT NULL,
+                        is_cancelled BOOLEAN NOT NULL DEFAULT FALSE,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        UNIQUE (event_id, original_date)
+                    )
+                """)
 
                 # FIN-NEW-04: Разрешаем 2 проводки welcome_bonus (из Фонда id=0 и Казны id=treasury_id) при stepwise-начислении
                 await cur.execute("DROP INDEX IF EXISTS uq_transactions_welcome_bonus")

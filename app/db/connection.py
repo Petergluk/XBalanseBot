@@ -88,6 +88,8 @@ class ConnectionManager(BaseRepository):
                     )
                 """)
 
+                await cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_reminder_minutes INTEGER DEFAULT NULL")
+
                 # FIN-NEW-04: Разрешаем 2 проводки welcome_bonus (из Фонда id=0 и Казны id=treasury_id) при stepwise-начислении
                 await cur.execute("DROP INDEX IF EXISTS uq_transactions_welcome_bonus")
                 await cur.execute("""
@@ -107,6 +109,7 @@ class ConnectionManager(BaseRepository):
                     'welcome_bonus_amount': '1500',
                     'welcome_bonus_message': LEXICON_RU["default_welcome_bonus"],
                     'default_reminder_text': LEXICON_RU["default_reminder"],
+                    'default_start_reminder_text': LEXICON_RU["default_start_reminder"],
                     'events_digest_template': LEXICON_RU["default_events_digest_template"],
                     'activities_description': '<b>🎨 Активности сообщества</b>',
                     'closed_club_enabled': '1',

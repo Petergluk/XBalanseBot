@@ -477,7 +477,11 @@ def get_templates_settings_keyboard() -> InlineKeyboardMarkup:
     )
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_edit_reminder"], callback_data=SettingsAction(action="edit_reminder").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_edit_start_reminder"], callback_data=SettingsAction(action="edit_start_reminder").pack()),
+    )
+    builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_edit_digest_template"], callback_data=SettingsAction(action="edit_digest_template").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_edit_invite_template"], callback_data=SettingsAction(action="edit_invite_template").pack()),
     )
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
     return builder.as_markup()

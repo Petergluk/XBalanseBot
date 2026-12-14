@@ -33,6 +33,8 @@ class AdminEditStates(StatesGroup):
     waiting_for_exchange_rate = State()
     waiting_for_welcome_bonus = State()
     waiting_for_reminder_text = State()
+    waiting_for_start_reminder_text = State()
+    waiting_for_invite_template = State()
     waiting_for_activities_description = State()
     waiting_for_welcome_bonus_text = State()
     waiting_for_digest_time = State()

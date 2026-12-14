@@ -593,18 +593,22 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         "edit_welcome_bot": (LEXICON_RU["msg_admin_prompt_edit_welcome_bot"], 'welcome_message_bot', LEXICON_RU["default_welcome_bot"], AdminEditStates.waiting_for_welcome_text),
         "edit_welcome_group": (LEXICON_RU["msg_admin_prompt_edit_welcome_group"], 'welcome_message_group', LEXICON_RU["default_welcome_group"], AdminEditStates.waiting_for_welcome_text_group),
         "edit_reminder": (LEXICON_RU["msg_admin_prompt_edit_reminder"], 'default_reminder_text', LEXICON_RU["default_reminder"], AdminEditStates.waiting_for_reminder_text),
+        "edit_start_reminder": (LEXICON_RU["msg_admin_prompt_edit_start_reminder"], 'default_start_reminder_text', LEXICON_RU["default_start_reminder"], AdminEditStates.waiting_for_start_reminder_text),
         "edit_digest_template": (LEXICON_RU["msg_admin_prompt_edit_digest_template"], 'events_digest_template', LEXICON_RU["default_events_digest_template"], AdminEditStates.waiting_for_digest_template),
+        "edit_invite_template": (LEXICON_RU["msg_admin_prompt_edit_invite_template"], 'invite_message_template', LEXICON_RU["msg_invite_created"], AdminEditStates.waiting_for_invite_template),
         "edit_activities_desc": (LEXICON_RU["msg_admin_prompt_edit_activities_desc"], 'activities_description', LEXICON_RU["msg_activities_default_desc"], AdminEditStates.waiting_for_activities_description),
         "edit_bonus_message": (LEXICON_RU["msg_admin_prompt_edit_bonus_message"], 'welcome_bonus_message', LEXICON_RU["default_welcome_bonus"], AdminEditStates.waiting_for_welcome_bonus_text)
     }
 
-    template_actions = {"edit_welcome_bot", "edit_welcome_group", "edit_reminder", "edit_digest_template"}
+    template_actions = {"edit_welcome_bot", "edit_welcome_group", "edit_reminder", "edit_start_reminder", "edit_digest_template", "edit_invite_template"}
 
     variable_tooltips = {
         "edit_welcome_bot": ["{username}"],
         "edit_welcome_group": ["{username}", "{bot_username}"],
         "edit_reminder": ["{event_name}", "{event_description}", "{start_date}", "{start_time}", "{cost}", "{currency_symbol}", "{link}", "{reminder_minutes}"],
+        "edit_start_reminder": ["{event_name}", "{event_description}", "{start_date}", "{start_time}", "{cost}", "{currency_symbol}", "{link}", "{payment_info}"],
         "edit_digest_template": ["{period}", "{events_list}"],
+        "edit_invite_template": ["{invite_link}"],
         "edit_activities_desc": ["{username}"],
         "edit_bonus_message": ["{username}", "{amount}", "{currency_symbol}"]
     }
@@ -614,8 +618,8 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
         current_val = str(await db.get_setting(db_key, default_val))
 
         is_rich_text = action in (
-            "edit_welcome_bot", "edit_welcome_group", "edit_reminder",
-            "edit_digest_template", "edit_activities_desc", "edit_bonus_message"
+            "edit_welcome_bot", "edit_welcome_group", "edit_reminder", "edit_start_reminder",
+            "edit_digest_template", "edit_invite_template", "edit_activities_desc", "edit_bonus_message"
         )
         display_val = _clean_template_html(current_val)
 
@@ -974,7 +978,7 @@ async def _update_setting_and_finish(message: Message, state: FSMContext, key: s
         await db.set_setting(key, str(value))
         await message.answer(LEXICON_RU["msg_admin_setting_updated"])
         await state.clear()
-        if key in ("welcome_message_bot", "welcome_message_group", "default_reminder_text", "events_digest_template"):
+        if key in ("welcome_message_bot", "welcome_message_group", "default_reminder_text", "default_start_reminder_text", "events_digest_template", "invite_message_template"):
             from app.keyboards import get_templates_settings_keyboard
             await message.answer(
                 LEXICON_RU["msg_admin_templates_menu"],
@@ -1017,9 +1021,17 @@ async def process_welcome_text_group(message: Message, state: FSMContext):
 async def process_reminder_text(message: Message, state: FSMContext):
     await _update_setting_and_finish(message, state, 'default_reminder_text')
 
+@router.message(AdminEditStates.waiting_for_start_reminder_text)
+async def process_start_reminder_text(message: Message, state: FSMContext):
+    await _update_setting_and_finish(message, state, 'default_start_reminder_text')
+
 @router.message(AdminEditStates.waiting_for_digest_template)
 async def process_digest_template(message: Message, state: FSMContext):
     await _update_setting_and_finish(message, state, 'events_digest_template')
+
+@router.message(AdminEditStates.waiting_for_invite_template)
+async def process_invite_template(message: Message, state: FSMContext):
+    await _update_setting_and_finish(message, state, 'invite_message_template')
 
 @router.message(AdminEditStates.waiting_for_activities_description)
 async def process_activities_description_update(message: Message, state: FSMContext):

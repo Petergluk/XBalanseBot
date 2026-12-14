@@ -379,12 +379,21 @@ async def cmd_invite(message: Message):
     await db.create_user_invite(user["id"], token, max_uses=max_uses)
     bot_info = await message.bot.get_me()
     invite_link = f"https://t.me/{bot_info.username}?start=inv_{token}"
+    from app.utils import safe_format_template
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     if max_uses > 1:
         text = LEXICON_RU["msg_invite_created_multi"].format(invite_link=invite_link, max_uses=max_uses)
     else:
-        text = LEXICON_RU["msg_invite_created"].format(invite_link=invite_link)
+        invite_tpl = await db.get_setting("invite_message_template", LEXICON_RU["msg_invite_created"])
+        text = safe_format_template(invite_tpl, invite_link=invite_link)
+    invite_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=LEXICON_RU["btn_accept_invite"], url=invite_link)]
+        ]
+    )
     await message.answer(
         text,
+        reply_markup=invite_kb,
         parse_mode="HTML",
         disable_web_page_preview=True,
     )

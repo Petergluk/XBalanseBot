@@ -29,8 +29,14 @@ logger = logging.getLogger(__name__)
 MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 MSK_LABEL = "MSK"
 
+import inspect
+
+# Защита от повторной отправки предварительного напоминания одному и тому же участнику на одно и то же вхождение события
+_sent_advance_reminders: set[tuple[int, str, int]] = set()
+
+
 async def schedule_event_jobs(event: dict, bot: Bot, scheduler: AsyncIOScheduler):
-    """Планирует или перепланирует задачи для одного события (оплата и напоминание)."""
+    """Планирует или перепланирует задачи для одного события (оплата и предварительные напоминания с учетом /remind)."""
     event_id = event['id']
     remove_event_jobs(event_id, scheduler)
 
@@ -53,19 +59,64 @@ async def schedule_event_jobs(event: dict, bot: Bot, scheduler: AsyncIOScheduler
     )
     logger.info(f"Scheduled payment for event {event_id} at {next_run}")
 
-    if event['reminder_time'] and event['reminder_time'] > 0:
-        from datetime import timedelta
-        reminder_datetime = next_run - timedelta(minutes=event['reminder_time'])
+    from datetime import timedelta
+    event_rem = int(event.get('reminder_time') or 0)
+    if event_rem > 0:
+        reminder_datetime = next_run - timedelta(minutes=event_rem)
         if reminder_datetime > datetime.now(reminder_datetime.tzinfo):
             scheduler.add_job(
                 run_event_reminder, 'date', run_date=reminder_datetime,
-                args=[event_id, bot, next_run], id=f"event_reminder_{event_id}"
+                args=[event_id, bot, next_run, event_rem], id=f"event_reminder_{event_id}"
             )
-            logger.info(f"Scheduled reminder for event {event_id} at {reminder_datetime}")
+            logger.info(f"Scheduled default reminder ({event_rem}m) for event {event_id} at {reminder_datetime}")
+
+    # Планируем дополнительные задачи для персональных настроек /remind <минуты>
+    custom_offsets: list[int] = []
+    try:
+        maybe_offsets = db.get_distinct_custom_reminder_offsets()
+        if inspect.isawaitable(maybe_offsets):
+            custom_offsets = await maybe_offsets
+    except Exception as e:
+        logger.warning(f"Could not fetch custom reminder offsets for event {event_id}: {e}")
+
+    for custom_min in custom_offsets:
+        if custom_min <= 0 or custom_min == event_rem:
+            continue
+        custom_dt = next_run - timedelta(minutes=custom_min)
+        if custom_dt > datetime.now(custom_dt.tzinfo):
+            job_id = f"event_reminder_{event_id}_custom_{custom_min}"
+            scheduler.add_job(
+                run_event_reminder, 'date', run_date=custom_dt,
+                args=[event_id, bot, next_run, custom_min], id=job_id
+            )
+            logger.info(f"Scheduled custom reminder ({custom_min}m) for event {event_id} at {custom_dt}")
+
+
+async def reschedule_all_event_jobs(bot: Bot, scheduler: AsyncIOScheduler):
+    """Перепланирует все активные события (вызывается при изменении персонального времени /remind)."""
+    if not scheduler:
+        return
+    try:
+        events = await db.get_all_events()
+        for ev in events:
+            await schedule_event_jobs(ev, bot, scheduler)
+    except Exception as e:
+        logger.warning(f"Failed to reschedule all event jobs: {e}")
+
 
 def remove_event_jobs(event_id: int, scheduler: AsyncIOScheduler):
-    """Удаляет задачи для события из планировщика."""
-    for job_id in [f"event_payment_{event_id}", f"event_reminder_{event_id}"]:
+    """Удаляет задачи для события из планировщика (включая персональные /remind-задачи)."""
+    target_ids = {f"event_payment_{event_id}", f"event_reminder_{event_id}"}
+    prefix = f"event_reminder_{event_id}_custom_"
+    try:
+        if hasattr(scheduler, "get_jobs"):
+            for job in scheduler.get_jobs() or []:
+                if getattr(job, "id", "").startswith(prefix):
+                    target_ids.add(job.id)
+    except Exception:
+        pass
+
+    for job_id in target_ids:
         try:
             scheduler.remove_job(job_id)
             logger.info(f"Removed job {job_id} from scheduler.")
@@ -122,16 +173,16 @@ async def run_event_payment(event_id: int, bot: Bot, scheduler: AsyncIOScheduler
         if updated_event:
             await schedule_event_jobs(updated_event, bot, scheduler)
 
-async def run_event_reminder(event_id: int, bot: Bot, scheduled_start_dt: datetime):
-    """Выполняется по расписанию. Отправляет напоминания."""
+async def run_event_reminder(event_id: int, bot: Bot, scheduled_start_dt: datetime, target_offset: int | None = None):
+    """Выполняется по расписанию. Отправляет напоминания для заданного смещения в минутах (target_offset)."""
     event = await db.get_event(event_id)
     if not event or not event['is_active']:
         logger.warning(f"Job run_event_reminder for event {event_id} skipped: event not found or inactive.")
         return
 
-    logger.info(f"Running reminder job for event {event_id} ('{event['name'] or event['activity_name']}')")
+    logger.info(f"Running reminder job for event {event_id} ('{event['name'] or event['activity_name']}', offset={target_offset}m)")
 
-    await handle_reminders_for_event(bot, event, scheduled_start_dt)
+    await handle_reminders_for_event(bot, event, scheduled_start_dt, target_offset=target_offset)
 
 async def _send_throttled_notifications(bot: Bot, notifications: list[tuple[int, str, object]], max_window_seconds: float = 270.0):
     """
@@ -193,8 +244,40 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
 
     logger.info(f"Processing start notifications and payments for {len(participants)} users for event '{event_name}'.")
 
+    from app.utils import safe_format_template
+    start_reminder_tpl = LEXICON_RU["default_start_reminder"]
+    try:
+        maybe_tpl = db.get_setting('default_start_reminder_text', LEXICON_RU["default_start_reminder"])
+        if inspect.isawaitable(maybe_tpl):
+            loaded_tpl = await maybe_tpl
+            if isinstance(loaded_tpl, str) and loaded_tpl.strip():
+                start_reminder_tpl = loaded_tpl
+    except Exception:
+        pass
+    event_description = event.get('description') or event.get('activity_description') or ''
+
     fund_user_id = SYSTEM_FUND_USER_ID
     notifications_to_send = []
+
+    if sub_fee <= 0 and single_fee <= 0:
+        for user in participants:
+            payment_info = "Участие бесплатное — ждём вас!"
+            notification_text = safe_format_template(
+                start_reminder_tpl,
+                event_name=escaped_event_name,
+                event_description=html.escape(event_description),
+                start_date=next_run_dt.strftime('%d.%m.%Y'),
+                start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
+                cost=format_amount(Decimal('0')),
+                currency_symbol=CURRENCY_SYMBOL,
+                link=event.get('link') or '—',
+                payment_info=payment_info,
+            )
+            notifications_to_send.append((user['telegram_id'], notification_text, None))
+        if notifications_to_send:
+            await _send_throttled_notifications(bot, notifications_to_send)
+        logger.info(f"Event {event['id']} has zero cost; sent {len(notifications_to_send)} start notifications without DB payment tx.")
+        return
 
     async with db.pool.connection() as conn:
         async with conn.transaction():
@@ -202,11 +285,17 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
             for user in participants:
                 fee = single_fee if user.get('is_single_visitor') else sub_fee
                 if fee <= 0:
-                    start_time_str = f"\n🕒 Начало: {next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})"
-                    notification_text = (
-                        f"🚀 <b>Прямо сейчас начинаем: «{escaped_event_name}»!</b>\n"
-                        f"🔗 <b>Заходите по ссылке:</b> {event.get('link') or '—'}{start_time_str}\n\n"
-                        f"Участие бесплатное — ждём вас!"
+                    payment_info = "Участие бесплатное — ждём вас!"
+                    notification_text = safe_format_template(
+                        start_reminder_tpl,
+                        event_name=escaped_event_name,
+                        event_description=html.escape(event_description),
+                        start_date=next_run_dt.strftime('%d.%m.%Y'),
+                        start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
+                        cost=format_amount(fee),
+                        currency_symbol=CURRENCY_SYMBOL,
+                        link=event.get('link') or '—',
+                        payment_info=payment_info,
                     )
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
                     continue
@@ -234,11 +323,17 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                         (fee, treasury_id)
                     )
 
-                    start_time_str = f"\n🕒 Начало: {next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL})"
-                    notification_text = (
-                        f"🚀 <b>Прямо сейчас начинаем: «{escaped_event_name}»!</b>\n"
-                        f"🔗 <b>Заходите по ссылке:</b> {event.get('link') or '—'}{start_time_str}\n\n"
-                        f"С вашего счета списано {format_amount(fee)} {CURRENCY_SYMBOL} за участие."
+                    payment_info = f"С вашего счета списано {format_amount(fee)} {CURRENCY_SYMBOL} за участие."
+                    notification_text = safe_format_template(
+                        start_reminder_tpl,
+                        event_name=escaped_event_name,
+                        event_description=html.escape(event_description),
+                        start_date=next_run_dt.strftime('%d.%m.%Y'),
+                        start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
+                        cost=format_amount(fee),
+                        currency_symbol=CURRENCY_SYMBOL,
+                        link=event.get('link') or '—',
+                        payment_info=payment_info,
                     )
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
 
@@ -277,9 +372,18 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
 
     logger.info(f"Successfully processed start notifications and payments for event {event['id']}.")
 
-async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: datetime | None = None):
-    """Отправляет предварительные напоминания (Напоминание №1) подписчикам события."""
-    if not event.get('reminder_time') or event['reminder_time'] <= 0:
+async def handle_reminders_for_event(
+    bot: Bot,
+    event: dict,
+    event_start_dt: datetime | None = None,
+    target_offset: int | None = None,
+):
+    """
+    Отправляет предварительные напоминания (Напоминание №1) подписчикам события
+    с учетом персональной настройки /remind (custom_reminder_minutes у каждого участника).
+    """
+    event_default_rem = int(event.get('reminder_time') or 0)
+    if event_default_rem <= 0 and target_offset is None:
         return
 
     next_run_dt = event_start_dt or get_next_run_time(
@@ -295,11 +399,8 @@ async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: date
         return
 
     participants = await _get_final_participants(event, next_run_dt.date())
-
     if not participants:
         return
-
-    logger.info(f"Sending reminders to {len(participants)} users for event '{event['name'] or event['activity_name']}'.")
 
     event_name = event['name'] or event['activity_name']
     event_description = event['description'] or event['activity_description']
@@ -312,8 +413,28 @@ async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: date
     sub_fee = event['cost']
     single_fee = event['single_cost'] if event.get('single_cost') is not None else sub_fee
 
+    occurrence_key = next_run_dt.isoformat()
     reminder_notifications = []
+
     for user in participants:
+        custom_rem = user.get('custom_reminder_minutes')
+        if custom_rem is not None:
+            user_rem = int(custom_rem)
+        else:
+            user_rem = event_default_rem
+
+        # Если у пользователя (или события по умолчанию) напоминание отключено (0 мин) — пропускаем
+        if user_rem <= 0:
+            continue
+
+        # Если задача запущена под конкретное смещение target_offset — отправляем только тем, у кого совпало время
+        if target_offset is not None and user_rem != target_offset:
+            continue
+
+        dedup_key = (int(event['id']), occurrence_key, int(user['id']))
+        if target_offset is not None and dedup_key in _sent_advance_reminders:
+            continue
+
         user_cost = single_fee if user.get('is_single_visitor') else sub_fee
         formatted_text = safe_format_template(
             reminder_text,
@@ -323,12 +444,19 @@ async def handle_reminders_for_event(bot: Bot, event: dict, event_start_dt: date
             start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
             cost=format_amount(user_cost),
             currency_symbol=CURRENCY_SYMBOL,
-            reminder_minutes=event['reminder_time'],
+            reminder_minutes=user_rem,
             link=event.get('link') or ''
         )
+        if target_offset is not None:
+            _sent_advance_reminders.add(dedup_key)
         reminder_notifications.append((user['telegram_id'], formatted_text, None))
 
-    await _send_throttled_notifications(bot, reminder_notifications)
+    if reminder_notifications:
+        logger.info(
+            f"Sending {len(reminder_notifications)} advance reminders (offset={target_offset}) "
+            f"for event '{event_name}'."
+        )
+        await _send_throttled_notifications(bot, reminder_notifications)
 
 async def process_demurrage(bot: Bot):
     """Ежедневный процесс демерреджа."""

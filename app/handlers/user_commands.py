@@ -714,3 +714,64 @@ async def cmd_gdp(message: Message, state: FSMContext = None):
     )
     kb = None if getattr(message.chat, 'type', 'private') in ('group', 'supergroup') else get_back_to_menu_keyboard()
     await message.answer(response, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(Command("remind", ignore_case=True), StateFilter("*"))
+async def cmd_remind(message: Message, state: FSMContext = None, scheduler = None):
+    """
+    Продвинутая команда персональной настройки времени предварительного напоминания для всех событий:
+    - /remind — показать текущий режим и подсказку
+    - /remind 60 (или 120, 360 и т.д.) — напоминать за N минут до начала каждого события
+    - /remind default (или reset, auto) — вернуть время напоминания по умолчанию (из настроек самого события)
+    - /remind 0 (или off, выкл) — отключить предварительные напоминания (оставить только стартовое со ссылкой)
+    """
+    if state is not None and getattr(message.chat, 'type', 'private') == 'private':
+        await state.clear()
+
+    tg_user = message.from_user
+    await ensure_user_exists(tg_user.id, tg_user.username, tg_user.is_bot)
+    user = await db.get_user(telegram_id=tg_user.id)
+
+    args = (message.text or "").split(maxsplit=1)
+    if len(args) == 1:
+        custom_rem = user.get("custom_reminder_minutes") if user else None
+        if custom_rem is None:
+            status_label = "📋 По умолчанию (как задано в каждом событии)"
+        elif int(custom_rem) <= 0:
+            status_label = "🔕 Предварительные напоминания отключены (приходит только уведомление в момент старта)"
+        else:
+            status_label = f"⏱ За {int(custom_rem)} мин. до начала (для всех событий)"
+
+        await message.answer(
+            LEXICON_RU["msg_remind_status"].format(status_label=status_label),
+            parse_mode="HTML",
+        )
+        return
+
+    raw_arg = args[1].strip().lower()
+    if raw_arg in ("default", "reset", "auto", "дефолт", "по умолчанию", "сброс"):
+        await db.set_user_custom_reminder(tg_user.id, None)
+        if scheduler:
+            from app.services.scheduler_jobs import reschedule_all_event_jobs
+            await reschedule_all_event_jobs(message.bot, scheduler)
+        await message.answer(LEXICON_RU["msg_remind_set_default"], parse_mode="HTML")
+        return
+
+    if raw_arg in ("0", "off", "none", "disable", "выкл", "нет"):
+        await db.set_user_custom_reminder(tg_user.id, 0)
+        await message.answer(LEXICON_RU["msg_remind_set_off"], parse_mode="HTML")
+        return
+
+    if raw_arg.isdigit() and 1 <= int(raw_arg) <= 10080:
+        mins = int(raw_arg)
+        await db.set_user_custom_reminder(tg_user.id, mins)
+        if scheduler:
+            from app.services.scheduler_jobs import reschedule_all_event_jobs
+            await reschedule_all_event_jobs(message.bot, scheduler)
+        await message.answer(
+            LEXICON_RU["msg_remind_set_custom"].format(minutes=mins),
+            parse_mode="HTML",
+        )
+        return
+
+    await message.answer(LEXICON_RU["err_remind_invalid_arg"], parse_mode="HTML")

@@ -45,6 +45,25 @@ class UserRepository(BaseRepository):
                 )
                 await conn.execute("UPDATE users SET username = %s WHERE telegram_id = %s", (clean_user, telegram_id))
 
+    async def set_user_custom_reminder(self, telegram_id: int, minutes: Optional[int]) -> None:
+        """Устанавливает персональное время предварительного напоминания (None = по умолчанию из события, 0 = выкл, >0 = за N минут)."""
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "UPDATE users SET custom_reminder_minutes = %s WHERE telegram_id = %s",
+                (minutes, telegram_id)
+            )
+
+    async def get_distinct_custom_reminder_offsets(self) -> List[int]:
+        """Возвращает список всех уникальных пользовательских значений custom_reminder_minutes > 0."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT DISTINCT custom_reminder_minutes FROM users "
+                    "WHERE custom_reminder_minutes IS NOT NULL AND custom_reminder_minutes > 0"
+                )
+                rows = await cur.fetchall()
+                return sorted([int(r[0]) for r in rows if r and r[0] is not None and int(r[0]) > 0])
+
     async def set_admin_status(self, telegram_id: int, is_admin: bool):
         async with self.pool.connection() as conn:
             await conn.execute("UPDATE users SET is_admin = %s WHERE telegram_id = %s", (is_admin, telegram_id))

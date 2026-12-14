@@ -257,6 +257,9 @@ async def setup_bot_commands(bot: Bot):
     # Компактное меню администраторов (только команды без дублей кнопок /menu -> Справка -> Гид)
     admin_commands = [
         BotCommand(command="menu", description="🤖 Главное меню"),
+        BotCommand(command="invite", description="🎟 Создать приглашение (инвайт)"),
+        BotCommand(command="check", description="🔍 Проверить участника"),
+        BotCommand(command="remind", description="🔔 Настройка напоминаний"),
         BotCommand(command="settings", description="⚙️ Настройки бота"),
         BotCommand(command="status", description="🩺 Статус системы"),
     ]

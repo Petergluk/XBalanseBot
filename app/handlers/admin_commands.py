@@ -349,16 +349,16 @@ async def cmd_users(message: Message):
     await loading_msg.edit_text("".join(response_parts), parse_mode="HTML")
 
 
-@router.message(Command("check", ignore_case=True))
-async def cmd_check(message: Message):
-    args = message.text.split()
-    if len(args) < 2:
-        await message.reply(LEXICON_RU["err_admin_specify_username"])
-        return
-    username = args[1].lstrip('@').lower()
-    user = await db.get_user(username=username)
+async def _send_user_check_card(message: Message, raw_query: str):
+    cleaned = raw_query.strip()
+    user = None
+    if cleaned.isdigit():
+        user = await db.get_user(telegram_id=int(cleaned))
     if not user:
-        await message.reply(LEXICON_RU["err_admin_user_not_found"].format(username=username))
+        username = cleaned.lstrip('@').lower()
+        user = await db.get_user(username=username)
+    if not user:
+        await message.reply(LEXICON_RU["err_admin_user_not_found"].format(username=cleaned.lstrip('@')))
         return
     async with db.pool.connection() as conn:
         async with conn.cursor(row_factory=dict_row) as cur:
@@ -400,6 +400,38 @@ async def cmd_check(message: Message):
         history_text=history_text
     )
     await message.answer(response, parse_mode="HTML")
+
+
+@router.message(Command("check", ignore_case=True))
+async def cmd_check(message: Message, state: FSMContext = None):
+    args = (message.text or "").split()
+    if len(args) < 2:
+        if state is not None and getattr(message.chat, "type", "private") == "private":
+            from app.keyboards import get_cancel_dialog_keyboard
+            await state.set_state(AdminEditStates.waiting_for_check_username)
+            await message.answer(
+                "🔍 <b>Проверка участника</b>\n\n"
+                "Отправьте <code>@username</code> (или Telegram ID) участника, либо <code>@fund</code> для проверки Общего фонда:",
+                reply_markup=get_cancel_dialog_keyboard(),
+                parse_mode="HTML",
+            )
+            return
+        await message.reply(LEXICON_RU["err_admin_specify_username"])
+        return
+    if state is not None:
+        await state.clear()
+    await _send_user_check_card(message, args[1])
+
+
+@router.message(AdminEditStates.waiting_for_check_username)
+async def process_check_username_input(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw or raw.lower() == "cancel" or raw.startswith("/"):
+        await state.clear()
+        await message.answer(LEXICON_RU["msg_action_cancelled_plain"])
+        return
+    await state.clear()
+    await _send_user_check_card(message, raw.split()[0])
 
 @router.message(Command("add", ignore_case=True))
 async def cmd_add(message: Message, bot: Bot, state: FSMContext = None):
@@ -497,6 +529,9 @@ async def _toggle_admin(message: Message, make_admin: bool):
         if make_admin:
             admin_commands = [
                 BotCommand(command="menu", description="🤖 Главное меню"),
+                BotCommand(command="invite", description="🎟 Создать приглашение (инвайт)"),
+                BotCommand(command="check", description="🔍 Проверить участника"),
+                BotCommand(command="remind", description="🔔 Настройка напоминаний"),
                 BotCommand(command="settings", description="⚙️ Настройки бота"),
                 BotCommand(command="status", description="🩺 Статус системы"),
             ]

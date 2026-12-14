@@ -3,7 +3,9 @@ import logging
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 import html
+import re
 from html import escape
+from aiogram.exceptions import TelegramBadRequest
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, StateFilter
@@ -28,6 +30,15 @@ from app.utils import ensure_user_exists, get_user_balance, format_amount, add_m
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+TELEGRAM_CAPTION_LIMIT = 1020
+
+
+def _plain_html_len(text: str) -> int:
+    """Возвращает длину текста после рендера HTML-тегов (как её считает Telegram для лимита caption 1024)."""
+    without_tags = re.sub(r"<[^>]+>", "", text or "")
+    return len(html.unescape(without_tags))
+
 
 async def save_message_ids(state: FSMContext, *msg_ids: int):
     data = await state.get_data()
@@ -153,7 +164,14 @@ async def process_offer_desc(message: Message, state: FSMContext, bot: Bot):
     if desc.lower() == "cancel" or desc.startswith("/"):
         await cancel_offer_creation(message, state, bot)
         return
-        
+    if len(desc) > 3400:
+        prompt = await message.answer(
+            "❌ Описание слишком длинное (максимум 3400 символов). Пожалуйста, сократите текст и отправьте снова.",
+            reply_markup=get_offer_desc_skip_keyboard()
+        )
+        await save_message_ids(state, message.message_id, prompt.message_id)
+        return
+
     await state.update_data(description=desc)
     
     # Запрашиваем цену
@@ -325,14 +343,38 @@ async def show_offer_preview(chat_id: int, state: FSMContext, bot: Bot):
     
     keyboard = get_offer_confirm_keyboard(offer_id=0) # 0 означает, что объявление еще не создано в БД
     
+    sent_ids = []
     if photo_id:
-        prompt = await bot.send_photo(
-            chat_id=chat_id,
-            photo=photo_id,
-            caption=preview_text,
-            parse_mode="HTML",
-            reply_markup=keyboard
-        )
+        if _plain_html_len(preview_text) <= TELEGRAM_CAPTION_LIMIT:
+            try:
+                prompt = await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo_id,
+                    caption=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=keyboard
+                )
+                sent_ids.append(prompt.message_id)
+            except TelegramBadRequest as e:
+                if "caption is too long" not in str(e).lower():
+                    raise
+                photo_msg = await bot.send_photo(chat_id=chat_id, photo=photo_id)
+                prompt = await bot.send_message(
+                    chat_id=chat_id,
+                    text=preview_text,
+                    parse_mode="HTML",
+                    reply_markup=keyboard
+                )
+                sent_ids.extend([photo_msg.message_id, prompt.message_id])
+        else:
+            photo_msg = await bot.send_photo(chat_id=chat_id, photo=photo_id)
+            prompt = await bot.send_message(
+                chat_id=chat_id,
+                text=preview_text,
+                parse_mode="HTML",
+                reply_markup=keyboard
+            )
+            sent_ids.extend([photo_msg.message_id, prompt.message_id])
     else:
         prompt = await bot.send_message(
             chat_id=chat_id,
@@ -340,8 +382,9 @@ async def show_offer_preview(chat_id: int, state: FSMContext, bot: Bot):
             parse_mode="HTML",
             reply_markup=keyboard
         )
-        
-    capped = add_message_ids_to_state({'message_ids': message_ids}, prompt.message_id)
+        sent_ids.append(prompt.message_id)
+
+    capped = add_message_ids_to_state({'message_ids': message_ids}, *sent_ids)
     await state.update_data(message_ids=capped, confirm_msg_id=prompt.message_id)
     await state.set_state(OfferCreationStates.waiting_for_confirmation)
 
@@ -443,14 +486,48 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
     # 4. Отправляем в группу
     try:
         if photo_id:
-            msg = await bot.send_photo(
-                chat_id=MAIN_GROUP_ID,
-                photo=photo_id,
-                caption=card_text,
-                parse_mode="HTML",
-                reply_markup=keyboard,
-                message_thread_id=message_thread_id
-            )
+            if _plain_html_len(card_text) <= TELEGRAM_CAPTION_LIMIT:
+                try:
+                    msg = await bot.send_photo(
+                        chat_id=MAIN_GROUP_ID,
+                        photo=photo_id,
+                        caption=card_text,
+                        parse_mode="HTML",
+                        reply_markup=keyboard,
+                        message_thread_id=message_thread_id
+                    )
+                except TelegramBadRequest as e:
+                    if "caption is too long" not in str(e).lower():
+                        raise
+                    await bot.send_photo(
+                        chat_id=MAIN_GROUP_ID,
+                        photo=photo_id,
+                        caption=f"📦 <b>{escaped_title}</b>",
+                        parse_mode="HTML",
+                        message_thread_id=message_thread_id
+                    )
+                    msg = await bot.send_message(
+                        chat_id=MAIN_GROUP_ID,
+                        text=card_text,
+                        parse_mode="HTML",
+                        reply_markup=keyboard,
+                        message_thread_id=message_thread_id
+                    )
+            else:
+                await bot.send_photo(
+                    chat_id=MAIN_GROUP_ID,
+                    photo=photo_id,
+                    caption=f"📦 <b>{escaped_title}</b>",
+                    parse_mode="HTML",
+                    message_thread_id=message_thread_id
+                )
+                msg = await bot.send_message(
+                    chat_id=MAIN_GROUP_ID,
+                    text=card_text,
+                    parse_mode="HTML",
+                    reply_markup=keyboard,
+                    message_thread_id=message_thread_id
+                )
         else:
             msg = await bot.send_message(
                 chat_id=MAIN_GROUP_ID,
@@ -534,7 +611,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             keyboard = get_offer_group_keyboard(offer_id, price)
             
             try:
-                if offer['photo_id']:
+                if callback.message.photo:
                     await bot.edit_message_caption(
                         chat_id=callback.message.chat.id,
                         message_id=callback.message.message_id,
@@ -563,7 +640,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             )
             
             try:
-                if offer['photo_id']:
+                if callback.message.photo:
                     await bot.edit_message_caption(
                         chat_id=callback.message.chat.id,
                         message_id=callback.message.message_id,
@@ -672,7 +749,7 @@ async def process_offer_cancel_in_group(callback: CallbackQuery, callback_data: 
         currency_symbol=CURRENCY_SYMBOL
     )
     try:
-        if offer.get('photo_id'):
+        if callback.message.photo:
             await bot.edit_message_caption(
                 chat_id=callback.message.chat.id,
                 message_id=callback.message.message_id,

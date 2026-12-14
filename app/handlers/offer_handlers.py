@@ -36,10 +36,50 @@ logger = logging.getLogger(__name__)
 TELEGRAM_CAPTION_LIMIT = 1020
 
 
+_ALLOWED_TG_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>",
+    re.IGNORECASE,
+)
+_BARE_AMP_RE = re.compile(r"&(?!(?:lt|gt|amp|quot|#\d+|#x[0-9a-fA-F]+);)")
+
+
 def _plain_html_len(text: str) -> int:
     """Возвращает длину текста после рендера HTML-тегов (как её считает Telegram для лимита caption 1024)."""
     without_tags = re.sub(r"<[^>]+>", "", text or "")
     return len(html.unescape(without_tags))
+
+
+def _clean_offer_html(raw_html: str) -> str:
+    """Сохраняет Telegram-форматирование (жирный, курсив, ссылки, цитаты), убирая случайную обёртку <pre>/<code>."""
+    if not raw_html:
+        return ""
+    text = raw_html.strip()
+    for _ in range(3):
+        if text.startswith("<pre>") and text.endswith("</pre>"):
+            text = text[5:-6].strip()
+        elif text.startswith("<code>") and text.endswith("</code>"):
+            text = text[6:-7].strip()
+        else:
+            break
+    return text
+
+
+def _safe_offer_desc_html(desc: Optional[str]) -> str:
+    """Безопасно готовит HTML описания для Telegram (поддерживает и форматированные описания, и старый plain text)."""
+    if not desc:
+        return ""
+    parts = []
+    pos = 0
+    for m in _ALLOWED_TG_TAG_RE.finditer(desc):
+        chunk = desc[pos:m.start()]
+        chunk = _BARE_AMP_RE.sub("&amp;", chunk).replace("<", "&lt;").replace(">", "&gt;")
+        parts.append(chunk)
+        parts.append(m.group(0))
+        pos = m.end()
+    tail = desc[pos:]
+    tail = _BARE_AMP_RE.sub("&amp;", tail).replace("<", "&lt;").replace(">", "&gt;")
+    parts.append(tail)
+    return "".join(parts)
 
 
 async def save_message_ids(state: FSMContext, *msg_ids: int):
@@ -174,7 +214,8 @@ async def process_offer_desc(message: Message, state: FSMContext, bot: Bot):
         await save_message_ids(state, message.message_id, prompt.message_id)
         return
 
-    await state.update_data(description=desc)
+    formatted_desc = _clean_offer_html(message.html_text or escape(desc))
+    await state.update_data(description=formatted_desc)
     
     # Запрашиваем цену
     prompt = await message.answer(
@@ -317,7 +358,7 @@ async def show_offer_preview(chat_id: int, state: FSMContext, bot: Bot):
     message_ids = data.get('message_ids', [])
     
     escaped_title = escape(title)
-    escaped_desc = escape(description) if description else ""
+    escaped_desc = _safe_offer_desc_html(description) if description else ""
     desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
     
     user = await db.get_user(telegram_id=chat_id)
@@ -461,7 +502,7 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
     expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
     
     escaped_title = escape(title)
-    escaped_desc = escape(description) if description else ""
+    escaped_desc = _safe_offer_desc_html(description) if description else ""
     desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
     raw_seller_username = user['username'] if user['username'] else f"id{user_id}"
     seller_username = escape(raw_seller_username)
@@ -594,7 +635,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
         
         if remaining_quantity > 0:
             # Сделка совершена, но товар еще остался
-            escaped_desc = escape(offer['description']) if offer['description'] else ""
+            escaped_desc = _safe_offer_desc_html(offer['description']) if offer['description'] else ""
             desc_part = f"<b>Описание:</b> {escaped_desc}\n" if offer['description'] else ""
             quantity_part = f"<b>Количество:</b> {remaining_quantity} шт.\n" if remaining_quantity > 1 else ""
             
@@ -816,24 +857,36 @@ async def process_offer_draft_edit_field(callback: CallbackQuery, state: FSMCont
     await state.set_state(OfferCreationStates.waiting_for_edit_field_value)
 
     rows = []
+    extra_sent_ids = []
     if field == "title":
-        cur_val = escape(str(data.get("title") or ""))
-        prompt_text = (
-            f"✏️ <b>Изменение названия</b>\n\n"
-            f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
-            f"Отправьте новое название:"
-        )
-    elif field == "description":
-        cur_val = escape(str(data.get("description") or ""))
-        if cur_val:
+        cur_title = str(data.get("title") or "").strip()
+        if cur_title:
+            copy_msg = await callback.message.answer(escape(cur_title), parse_mode="HTML")
+            extra_sent_ids.append(copy_msg.message_id)
             prompt_text = (
-                f"✏️ <b>Изменение описания</b>\n\n"
-                f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
-                f"Отправьте новое описание или нажмите кнопку ниже, чтобы убрать его:"
+                "✏️ <b>Изменение названия</b>\n\n"
+                "Скопируйте сообщение выше (нажатие / правый клик → «Копировать»), "
+                "отредактируйте и отправьте новое название:"
+            )
+        else:
+            prompt_text = "✏️ <b>Изменение названия</b>\n\nОтправьте новое название:"
+    elif field == "description":
+        cur_desc = data.get("description")
+        if cur_desc:
+            copy_msg = await callback.message.answer(_safe_offer_desc_html(cur_desc), parse_mode="HTML")
+            extra_sent_ids.append(copy_msg.message_id)
+            prompt_text = (
+                "✏️ <b>Изменение описания</b>\n\n"
+                "Скопируйте сообщение выше (нажатие / правый клик → «Копировать»), "
+                "внесите правки и отправьте обновлённый текст.\n"
+                "<i>Форматирование Telegram (жирный, курсив, ссылки) сохраняется.</i>"
             )
             rows.append([InlineKeyboardButton(text="🗑 Убрать описание", callback_data="offer_draft_clear:description")])
         else:
-            prompt_text = "✏️ <b>Добавление описания</b>\n\nОтправьте текст описания:"
+            prompt_text = (
+                "✏️ <b>Добавление описания</b>\n\n"
+                "Отправьте текст описания (форматирование Telegram сохраняется):"
+            )
     elif field == "price":
         cur_val = escape(str(data.get("price") or ""))
         prompt_text = f"✏️ <b>Изменение цены</b>\n\nТекущая цена: <code>{cur_val}</code> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
@@ -854,7 +907,7 @@ async def process_offer_draft_edit_field(callback: CallbackQuery, state: FSMCont
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML",
     )
-    await save_message_ids(state, prompt.message_id)
+    await save_message_ids(state, *extra_sent_ids, prompt.message_id)
     await callback.answer()
 
 
@@ -915,7 +968,7 @@ async def process_offer_draft_edit_value(message: Message, state: FSMContext, bo
             )
             await save_message_ids(state, message.message_id, prompt.message_id)
             return
-        await state.update_data(description=raw)
+        await state.update_data(description=_clean_offer_html(message.html_text or escape(raw)))
     elif field == "price":
         from app.utils import validate_amount
         try:
@@ -957,7 +1010,7 @@ async def process_offer_draft_edit_value(message: Message, state: FSMContext, bo
 def _format_live_offer_card(offer: dict) -> str:
     escaped_title = escape(offer["title"] or "")
     description = offer.get("description")
-    escaped_desc = escape(description) if description else ""
+    escaped_desc = _safe_offer_desc_html(description) if description else ""
     desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
     quantity = int(offer.get("quantity") or 1)
     quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if quantity > 1 else ""
@@ -1132,37 +1185,56 @@ async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMCont
     await state.update_data(live_offer_id=offer_id, live_edit_field=field)
 
     rows = []
+    sent_copy_msg = False
     if field == "title":
-        cur_val = escape(str(offer.get("title") or ""))
-        prompt_text = (
-            f"✏️ <b>Изменение названия</b> (объявление #{offer_id})\n\n"
-            f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
-            f"Отправьте новое название:"
-        )
+        cur_title = str(offer.get("title") or "").strip()
+        if cur_title:
+            await callback.message.answer(escape(cur_title), parse_mode="HTML")
+            sent_copy_msg = True
+            prompt_text = (
+                f"✏️ <b>Изменение названия</b> (объявление #{offer_id})\n\n"
+                f"Скопируйте сообщение выше (нажатие / правый клик → «Копировать»), "
+                f"отредактируйте и отправьте новое название:"
+            )
+        else:
+            prompt_text = f"✏️ <b>Изменение названия</b> (объявление #{offer_id})\n\nОтправьте новое название:"
     elif field == "description":
-        cur_val = escape(str(offer.get("description") or ""))
-        if cur_val:
+        cur_desc = offer.get("description")
+        if cur_desc:
+            await callback.message.answer(_safe_offer_desc_html(cur_desc), parse_mode="HTML")
+            sent_copy_msg = True
             prompt_text = (
                 f"✏️ <b>Изменение описания</b> (объявление #{offer_id})\n\n"
-                f"Текущее (нажмите, чтобы скопировать):\n<code>{cur_val}</code>\n\n"
-                f"Отправьте новое описание или нажмите кнопку ниже, чтобы убрать его:"
+                f"Скопируйте сообщение выше (нажатие / правый клик → «Копировать»), "
+                f"внесите правки и отправьте обновлённый текст.\n"
+                f"<i>Форматирование Telegram (жирный, курсив, ссылки) сохраняется.</i>"
             )
             rows.append([InlineKeyboardButton(text="🗑 Убрать описание", callback_data=f"offer_live_clear:{offer_id}:description")])
         else:
-            prompt_text = f"✏️ <b>Добавление описания</b> (объявление #{offer_id})\n\nОтправьте текст описания:"
+            prompt_text = (
+                f"✏️ <b>Добавление описания</b> (объявление #{offer_id})\n\n"
+                f"Отправьте текст описания (форматирование Telegram сохраняется):"
+            )
     elif field == "price":
-        prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <code>{offer['price']}</code> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
+        prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <b>{offer['price']}</b> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
     elif field == "quantity":
-        prompt_text = f"✏️ <b>Изменение количества</b> (объявление #{offer_id})\n\nТекущее: <code>{offer.get('quantity', 1)}</code> шт.\nОтправьте новое количество:"
+        prompt_text = f"✏️ <b>Изменение количества</b> (объявление #{offer_id})\n\nТекущее: <b>{offer.get('quantity', 1)}</b> шт.\nОтправьте новое количество:"
     else:
         prompt_text = f"✏️ <b>Изменение срока актуальности</b> (объявление #{offer_id})\n\nОтправьте новое количество дней с сегодняшнего дня (например, 14):"
 
     rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"offer_live_edit:{offer_id}:back")])
-    await callback.message.edit_text(
-        prompt_text,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="HTML",
-    )
+    if sent_copy_msg:
+        await callback.message.answer(
+            prompt_text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+            parse_mode="HTML",
+        )
+    else:
+        await callback.message.edit_text(
+            prompt_text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+            parse_mode="HTML",
+        )
     await callback.answer()
 
 
@@ -1224,7 +1296,7 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
         if len(raw) > 3400:
             await message.answer("❌ Описание слишком длинное (максимум 3400 символов). Сократите текст.", reply_markup=back_kb)
             return
-        update_kwargs["description"] = raw
+        update_kwargs["description"] = _clean_offer_html(message.html_text or escape(raw))
     elif field == "price":
         from app.utils import validate_amount
         try:

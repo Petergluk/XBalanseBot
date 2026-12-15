@@ -698,10 +698,12 @@ async def show_event_preview(target: Message | CallbackQuery, state: FSMContext)
         cost = sub_cost_fmt
     reminder = f"{data['reminder_time']} мин." if data['reminder_time'] > 0 else LEXICON_RU["msg_event_no_reminder"]
 
+    escaped_desc = html.escape((description or "").strip())
+    description_block = f"\n\n<blockquote>{escaped_desc}</blockquote>" if escaped_desc else ""
     preview_text = LEXICON_RU["msg_event_preview_details"].format(
         name=html.escape(name or ""),
         activity_name=html.escape(activity['name'] or ""),
-        description=html.escape(description or ""),
+        description_block=description_block,
         schedule_str=schedule_str,
         cost=cost,
         currency_symbol=CURRENCY_SYMBOL,

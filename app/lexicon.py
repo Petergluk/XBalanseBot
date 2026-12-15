@@ -328,14 +328,14 @@ LEXICON_RU: dict[str, str] = {
     "msg_event_end_date_label": "до {end_date}",
     "msg_event_no_end_date_label": "без ограничений",
     "msg_event_preview_details": (
-        "<b>💡 Предпросмотр события</b>\n\n"
-        "<b>Название:</b> {name}\n"
-        "<b>Активность:</b> {activity_name}\n"
-        "<b>Описание:</b> {description}\n\n"
-        "<b>Расписание:</b> {schedule_str}\n"
-        "<b>Стоимость:</b> {cost} {currency_symbol}\n"
-        "<b>Ссылка:</b> {link}\n"
-        "<b>Напоминания:</b> 1-е (заранее): {reminder} | 2-е (на старте): 🚀 со ссылкой\n\n"
+        "💡 <i>Предпросмотр события</i>\n\n"
+        "<b>{name}</b>\n"
+        "Активность: {activity_name}"
+        "{description_block}\n\n"
+        "{schedule_str}\n"
+        "💰 <b>Стоимость:</b> {cost} {currency_symbol}\n"
+        "🔗 <b>Ссылка:</b> {link}\n"
+        "🔔 <b>Напоминания:</b> 1-е (заранее): {reminder} | 2-е (на старте): 🚀 со ссылкой\n\n"
         "Сохранить событие?"
     ),
     "msg_event_created_success": "✅ Событие успешно создано и запланировано (ID: {event_id}).",
@@ -412,7 +412,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_event_schedule_not_determined": "Не определено",
     "msg_event_schedule_single": "📅 Дата: {date_str} ({msk_label})",
     "msg_event_schedule_recurring": "📅 Регулярность: {weekdays} в {time_str} ({msk_label})\n🗓️ Следующее занятие: {next_date_str}",
-    "msg_event_details": "<b>{event_name}</b>\n\n<i>{event_description}</i>\n\n{schedule_str}\n💰 Стоимость: {cost} {currency_symbol}\n",
+    "msg_event_details": "<b>{event_name}</b>{description_block}\n\n{schedule_str}\n💰 Стоимость: {cost} {currency_symbol}\n",
     "msg_event_subscribed_globally": "\n<i>✅ Вы получаете рассылку об этом событии (подписаны на активность).</i>",
     "msg_event_general_auto_notification": "\n<i>📢 Это общее событие — вы автоматически получите о нём уведомление. Отписаться от общего события нельзя.</i>",
     "msg_event_needs_global_subscription": "\n<i>❌ Для участия в этом событии необходимо подписаться на всю активность.</i>",

@@ -222,6 +222,19 @@ async def _send_throttled_notifications(bot: Bot, notifications: list[tuple[int,
             await asyncio.sleep(delay_sec)
 
 
+def _format_admin_participants_footer(participants: list[dict]) -> str:
+    """Формирует сводку по числу ожидаемых участников для напоминаний администратору."""
+    total = len(participants)
+    single_count = sum(1 for u in participants if u.get('is_single_visitor'))
+    sub_count = total - single_count
+    if single_count > 0:
+        return (
+            f"\n\n👥 <i>Ожидается участников: <b>{total}</b> "
+            f"(по подписке: {sub_count}, разово: {single_count})</i>"
+        )
+    return f"\n\n👥 <i>Ожидается участников: <b>{total}</b></i>"
+
+
 async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: datetime | None = None):
     """Обрабатывает списания для конкретного наступившего события."""
     event_name = event['name'] or event['activity_name']
@@ -262,6 +275,7 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
     event_description = event.get('description') or event.get('activity_description') or ''
 
     fund_user_id = SYSTEM_FUND_USER_ID
+    admin_participants_footer = _format_admin_participants_footer(participants)
     notifications_to_send = []
 
     if sub_fee <= 0 and single_fee <= 0:
@@ -278,6 +292,8 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                 link=event.get('link') or '—',
                 payment_info=payment_info,
             )
+            if user.get('is_admin'):
+                notification_text += admin_participants_footer
             notifications_to_send.append((user['telegram_id'], notification_text, None))
         if notifications_to_send:
             await _send_throttled_notifications(bot, notifications_to_send)
@@ -302,6 +318,8 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                         link=event.get('link') or '—',
                         payment_info=payment_info,
                     )
+                    if user.get('is_admin'):
+                        notification_text += admin_participants_footer
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
                     continue
                 # Получаем текущий баланс и статус кредита с блокировкой строки
@@ -340,6 +358,8 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                         link=event.get('link') or '—',
                         payment_info=payment_info,
                     )
+                    if user.get('is_admin'):
+                        notification_text += admin_participants_footer
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
 
                 elif not grace_credit_used:
@@ -420,6 +440,7 @@ async def handle_reminders_for_event(
     single_fee = event['single_cost'] if event.get('single_cost') is not None else sub_fee
 
     occurrence_key = next_run_dt.isoformat()
+    admin_participants_footer = _format_admin_participants_footer(participants)
     reminder_notifications = []
 
     for user in participants:
@@ -453,6 +474,8 @@ async def handle_reminders_for_event(
             reminder_minutes=user_rem,
             link=event.get('link') or ''
         )
+        if user.get('is_admin'):
+            formatted_text += admin_participants_footer
         if target_offset is not None:
             _sent_advance_reminders.add(dedup_key)
         reminder_notifications.append((user['telegram_id'], formatted_text, None))

@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 
 WEEKDAYS_RU = ["понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье"]
+WEEKDAYS_FULL_RU = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
 WEEKDAYS_SHORT_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
 def parse_weekdays(weekday_val: str | int | None) -> list[int]:
@@ -47,6 +48,16 @@ def format_weekdays(weekday_val: str | int | None) -> str:
     if len(days) == 7:
         return "Ежедневно"
     return ", ".join([WEEKDAYS_SHORT_RU[d] for d in days])
+
+def format_weekdays_full(weekday_val: str | int | None) -> str:
+    """Форматирует дни недели полностью, например 'Понедельник' или 'Понедельник, среда, пятница'."""
+    days = parse_weekdays(weekday_val)
+    if not days:
+        return "Не задано"
+    if len(days) == 7:
+        return "Ежедневно"
+    names = [WEEKDAYS_FULL_RU[d] for d in days]
+    return ", ".join([names[0]] + [n.lower() for n in names[1:]])
 
 def format_amount(amount: Decimal) -> str:
     """

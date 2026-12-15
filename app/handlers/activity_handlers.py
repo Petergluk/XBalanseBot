@@ -29,6 +29,7 @@
 import logging
 import asyncio
 from datetime import datetime, date, timedelta
+from decimal import Decimal
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -53,8 +54,8 @@ from app.callbacks import (
 )
 from app.utils import (
     is_admin, format_amount, get_next_run_time, get_next_run_info,
-    get_recurring_occurrence_entries, format_weekdays, safe_format_template,
-    MOSCOW_TZ, WEEKDAYS_SHORT_RU,
+    get_recurring_occurrence_entries, format_weekdays, format_weekdays_full,
+    safe_format_template, MOSCOW_TZ, WEEKDAYS_SHORT_RU, WEEKDAYS_FULL_RU,
 )
 
 router = Router()
@@ -144,6 +145,14 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
     if activity_id == GENERAL_ACTIVITY_ID:
         text = LEXICON_RU["msg_activity_general_events_desc"]
 
+    if user_is_admin:
+        if activity_id == GENERAL_ACTIVITY_ID:
+            all_users = await db.get_all_users()
+            text += f"👥 Участников (все пользователи): <b>{len(all_users)}</b>\n\n"
+        else:
+            subscribers = await db.get_activity_subscribers(activity_id)
+            text += f"👥 Подписчиков: <b>{len(subscribers)}</b>\n\n"
+
     text += LEXICON_RU["msg_activity_upcoming_events"]
 
     actual_events_count = sum(
@@ -162,6 +171,12 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
     if not actual_events_count:
         text += LEXICON_RU["msg_activity_no_events"]
 
+    if is_subscribed and activity_id != GENERAL_ACTIVITY_ID:
+        text += (
+            "\n\n<i>✅ Вы подписаны на активность — деньги за каждое платное событие "
+            "списываются автоматически в момент его начала.</i>"
+        )
+
     keyboard = await get_activity_view_keyboard(activity['name'], activity_id, events, is_subscribed, user_is_admin)
 
     if isinstance(target, CallbackQuery):
@@ -170,7 +185,10 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
         except TelegramBadRequest as e:
             logger.warning(f"Message not modified on activity selection: {e}")
         finally:
-            await target.answer()
+            try:
+                await target.answer()
+            except Exception:
+                pass
     else: # Is a Message
         await message_to_use.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
@@ -229,6 +247,13 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
 
     if not next_run_dt:
         text = LEXICON_RU["msg_event_no_future_runs"]
+        if user_is_admin:
+            if event['activity_id'] == GENERAL_ACTIVITY_ID:
+                subs_count = len(await db.get_all_users())
+                text += f"\n\n👥 Участников (все пользователи): <b>{subs_count}</b>"
+            else:
+                subs_count = len(await db.get_activity_subscribers(event['activity_id']))
+                text += f"\n\n👥 Подписчиков активности: <b>{subs_count}</b>"
         kb = InlineKeyboardBuilder()
         if user_is_admin:
             if is_recurring:
@@ -247,13 +272,13 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
         kb.row(InlineKeyboardButton(text="⬅️ Назад к активности", callback_data=ActivityAction(action="view", activity_id=event['activity_id']).pack()))
 
         if isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=kb.as_markup())
+            await target.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
             try:
                 await target.answer()
             except Exception:
                 pass
         else:
-            await target.answer(text, reply_markup=kb.as_markup())
+            await target.answer(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         return
 
     next_run_date = next_run_dt.date()
@@ -262,14 +287,17 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
 
     schedule_str = LEXICON_RU["msg_event_schedule_not_determined"]
     if event['event_type'] == 'single' and event['event_date']:
-        schedule_str = LEXICON_RU["msg_event_schedule_single"].format(date_str=event['event_date'].strftime('%d.%m.%Y в %H:%M'), msk_label=MSK_LABEL)
+        ev_wd = WEEKDAYS_FULL_RU[event['event_date'].weekday()].lower()
+        date_full_str = f"{event['event_date'].strftime('%d.%m.%Y')} ({ev_wd}) в {event['event_date'].strftime('%H:%M')}"
+        schedule_str = LEXICON_RU["msg_event_schedule_single"].format(date_str=date_full_str, msk_label=MSK_LABEL)
     elif is_recurring and event['weekday'] is not None and event['event_time'] is not None:
+        next_wd = WEEKDAYS_FULL_RU[next_run_dt.weekday()].lower()
         if is_next_rescheduled:
-            next_label = f"{next_run_dt.strftime('%d.%m.%Y в %H:%M')} ({MSK_LABEL}) 🔄 перенесено"
+            next_label = f"{next_run_dt.strftime('%d.%m.%Y')} ({next_wd}) в {next_run_dt.strftime('%H:%M')} ({MSK_LABEL}) 🔄 перенесено"
         else:
-            next_label = next_run_dt.strftime('%d.%m.%Y')
+            next_label = f"{next_run_dt.strftime('%d.%m.%Y')} ({next_wd}) в {next_run_dt.strftime('%H:%M')} ({MSK_LABEL})"
         schedule_str = LEXICON_RU["msg_event_schedule_recurring"].format(
-            weekdays=format_weekdays(event['weekday']),
+            weekdays=format_weekdays_full(event['weekday']),
             time_str=event['event_time'].strftime('%H:%M'),
             msk_label=MSK_LABEL,
             next_date_str=next_label,
@@ -307,9 +335,11 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
     single_cost_str = format_amount(single_cost_val)
 
     if allow_single and event['activity_id'] != 1:
-        cost_display = f"{sub_cost_str} {CURRENCY_SYMBOL} (по подписке)\n🎟 Разовое участие (без подписки): {single_cost_str}"
+        cost_display = f"{sub_cost_str} {CURRENCY_SYMBOL} (по подписке)\n🎟 Разовое участие (без подписки): {single_cost_str} {CURRENCY_SYMBOL}"
+    elif not allow_single and event['activity_id'] != 1:
+        cost_display = f"{sub_cost_str} {CURRENCY_SYMBOL} (только по подписке)"
     else:
-        cost_display = sub_cost_str
+        cost_display = f"{sub_cost_str} {CURRENCY_SYMBOL}"
 
     escaped_event_desc = html.escape((event_description or "").strip())
     description_block = f"\n\n<blockquote>{escaped_event_desc}</blockquote>" if escaped_event_desc else ""
@@ -319,7 +349,6 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             description_block=description_block,
             schedule_str=schedule_str,
             cost=cost_display,
-            currency_symbol=CURRENCY_SYMBOL
         )
     ]
 
@@ -330,7 +359,10 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
         if event['activity_id'] == GENERAL_ACTIVITY_ID:
             text_parts.append(LEXICON_RU["msg_event_general_auto_notification"])
         elif is_subscribed_globally:
-            text_parts.append(LEXICON_RU["msg_event_subscribed_globally"])
+            if Decimal(str(event['cost'] or 0)) > 0:
+                text_parts.append(f"\n<i>✅ Вы участвуете по подписке — {sub_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
+            else:
+                text_parts.append("\n<i>✅ Вы участвуете по подписке на активность (бесплатно).</i>")
         else:
             text_parts.append(LEXICON_RU["msg_event_needs_global_subscription"])
 
@@ -362,11 +394,15 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             status = "registered_auto"
 
         if status == "registered_auto":
-            text_parts.append(f"\n<i>✅ Вы участвуете по подписке на активность (тариф: {sub_cost_str} {CURRENCY_SYMBOL}).</i>")
+            if Decimal(str(event['cost'] or 0)) > 0:
+                text_parts.append(f"\n<i>✅ Вы участвуете по подписке — {sub_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
+            else:
+                text_parts.append("\n<i>✅ Вы участвуете по подписке (бесплатно).</i>")
         elif status == "registered_manual":
-            text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} (тариф: {single_cost_str} {CURRENCY_SYMBOL}).</i>")
-        elif status == "unregistered":
-            text_parts.append(f"\n<i>🎟 Событие открыто для разового посещения без подписки ({single_cost_str} {CURRENCY_SYMBOL}).</i>")
+            if Decimal(str(single_cost_val or 0)) > 0:
+                text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} — {single_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
+            else:
+                text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} (бесплатно).</i>")
 
         keyboard = await get_event_view_keyboard(
             event_id,
@@ -377,6 +413,36 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             single_cost_str=f"{single_cost_str} {CURRENCY_SYMBOL}",
             is_recurring=is_recurring,
         )
+
+    if user_is_admin:
+        if event['activity_id'] == GENERAL_ACTIVITY_ID:
+            base_subscribers = await db.get_all_users()
+        else:
+            base_subscribers = await db.get_activity_subscribers(event['activity_id'])
+        base_sub_ids = {u['id'] for u in base_subscribers}
+
+        if event['activity_id'] == GENERAL_ACTIVITY_ID:
+            text_parts.append(f"\n👥 <i>Ожидается участников: <b>{len(base_sub_ids)}</b> (все пользователи)</i>")
+        elif not allow_single:
+            text_parts.append(f"\n👥 <i>Подписчиков (ожидается участников): <b>{len(base_sub_ids)}</b></i>")
+        else:
+            overrides = await db.get_event_overrides_for_date(event_id, next_run_date)
+            reg_ids = {ov['user_id'] for ov in overrides if ov['status'] == 'registered'}
+            unreg_ids = {ov['user_id'] for ov in overrides if ov['status'] == 'unregistered'}
+            active_sub_ids = base_sub_ids - unreg_ids
+            single_only_ids = reg_ids - base_sub_ids
+            cancelled_count = len(base_sub_ids & unreg_ids)
+            expected_total = len(active_sub_ids | single_only_ids)
+
+            breakdown = [f"по подписке: {len(active_sub_ids)}"]
+            if single_only_ids:
+                breakdown.append(f"разово: {len(single_only_ids)}")
+            if cancelled_count:
+                breakdown.append(f"отменили: {cancelled_count}")
+            text_parts.append(
+                f"\n👥 <i>Ожидается на {next_run_date.strftime('%d.%m')}: <b>{expected_total}</b> ({', '.join(breakdown)})</i>"
+            )
+
     full_text = "\n".join(text_parts)
     if isinstance(target, CallbackQuery):
         try:
@@ -437,7 +503,13 @@ async def process_activity_subscription(callback: CallbackQuery, callback_data: 
 
     if callback_data.action == "subscribe":
         await db.add_subscription(user_id, activity_id)
-        await callback.answer(LEXICON_RU["msg_activity_subscribed"].format(activity_name=activity['name']))
+        act_short = (activity['name'] or '')[:45]
+        sub_alert = (
+            f"✅ Вы подписались на «{act_short}»!\n\n"
+            f"💰 Деньги за каждое платное событие списываются автоматически в момент его начала. "
+            f"Напоминания и ссылки придут сюда."
+        )
+        await callback.answer(sub_alert[:200], show_alert=True)
     else: # action == "unsubscribe"
         await db.remove_subscription(user_id, activity_id)
         await callback.answer(LEXICON_RU["msg_activity_unsubscribed"].format(activity_name=activity['name']))
@@ -485,7 +557,23 @@ async def process_manual_registration(callback: CallbackQuery, callback_data: Ev
             await db.remove_event_override(user_telegram_id, event_id, event_date)
         else:
             await db.set_event_override(user_telegram_id, event_id, event_date, 'registered')
-        await callback.answer(LEXICON_RU["msg_event_registered"])
+        raw_fee = event['cost'] if is_subscribed else (
+            event['single_cost'] if event.get('single_cost') is not None else event['cost']
+        )
+        fee_dec = Decimal(str(raw_fee or 0))
+        if fee_dec > 0:
+            fee_fmt = format_amount(fee_dec)
+            reg_alert = (
+                f"✅ Вы записаны на событие ({event_date.strftime('%d.%m')})!\n\n"
+                f"💰 {fee_fmt} {CURRENCY_SYMBOL} спишутся автоматически в момент начала события. "
+                f"Напоминание и ссылка придут в этот чат."
+            )
+        else:
+            reg_alert = (
+                f"✅ Вы записаны на событие ({event_date.strftime('%d.%m')})!\n\n"
+                f"Участие бесплатное — напоминание и ссылка придут в этот чат."
+            )
+        await callback.answer(reg_alert[:200], show_alert=True)
 
     else: # action == "cancel"
         is_subscribed = await db.is_user_subscribed(user_telegram_id, event['activity_id'])

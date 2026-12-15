@@ -26,7 +26,7 @@ from app.callbacks import (
     EventEditAction, EventCreationAction, EventScheduleOverrideAction, SettingsAction, TransferAction,
     ConfirmDeleteAction, OfferAction, HelpAction
 )
-from app.utils import get_next_run_time, format_weekdays, parse_weekdays
+from app.utils import get_next_run_time, format_weekdays, parse_weekdays, WEEKDAYS_SHORT_RU
 from app.lexicon import LEXICON_RU
 
 MSK_LABEL = "MSK"
@@ -235,7 +235,9 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
         )
         if next_run_dt:
             short_date = next_run_dt.strftime("%d.%m")
-            button_text = f"🗓️ {short_date} - {event_name_display}"
+            wd_short = WEEKDAYS_SHORT_RU[next_run_dt.weekday()].lower()
+            time_str = next_run_dt.strftime("%H:%M")
+            button_text = f"🗓️ {short_date} ({wd_short}) в {time_str} — {event_name_display}"
         else:
             button_text = f"🗓️ {event_name_display}"
         builder.row(InlineKeyboardButton(text=button_text, callback_data=EventAction(action="view_in_activity", event_id=event['id']).pack()))

@@ -412,7 +412,7 @@ LEXICON_RU: dict[str, str] = {
     "msg_event_schedule_not_determined": "Не определено",
     "msg_event_schedule_single": "📅 Дата: {date_str} ({msk_label})",
     "msg_event_schedule_recurring": "📅 Регулярность: {weekdays} в {time_str} ({msk_label})\n🗓️ Следующее занятие: {next_date_str}",
-    "msg_event_details": "<b>{event_name}</b>{description_block}\n\n{schedule_str}\n💰 Стоимость: {cost} {currency_symbol}\n",
+    "msg_event_details": "<b>{event_name}</b>{description_block}\n\n{schedule_str}\n💰 Стоимость: {cost}\n",
     "msg_event_subscribed_globally": "\n<i>✅ Вы получаете рассылку об этом событии (подписаны на активность).</i>",
     "msg_event_general_auto_notification": "\n<i>📢 Это общее событие — вы автоматически получите о нём уведомление. Отписаться от общего события нельзя.</i>",
     "msg_event_needs_global_subscription": "\n<i>❌ Для участия в этом событии необходимо подписаться на всю активность.</i>",

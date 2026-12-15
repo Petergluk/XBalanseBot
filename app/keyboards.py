@@ -865,16 +865,19 @@ def get_request_budget_skip_keyboard() -> InlineKeyboardMarkup:
 def get_offer_group_keyboard(offer_id: int, price, offer_type: str = "offer") -> InlineKeyboardMarkup:
     """Создает клавиатуру для объявления в группе: Купить (для предложения) или Откликнуться (для запроса), Изменить и Снять."""
     from app.config import CURRENCY_SYMBOL
+    from app.utils import format_amount
     from decimal import Decimal
+    price_dec = Decimal(str(price or 0))
+    price_str = format_amount(price_dec)
     builder = InlineKeyboardBuilder()
     if offer_type == "request":
-        if Decimal(str(price or 0)) > 0:
-            btn_text = LEXICON_RU["btn_respond_request_price"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
+        if price_dec > 0:
+            btn_text = LEXICON_RU["btn_respond_request_price"].format(price=price_str, currency_symbol=CURRENCY_SYMBOL)
         else:
             btn_text = LEXICON_RU["btn_respond_request"]
         builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="respond", offer_id=offer_id).pack()))
     else:
-        btn_text = LEXICON_RU["btn_buy_offer"].format(price=price, currency_symbol=CURRENCY_SYMBOL)
+        btn_text = LEXICON_RU["btn_buy_offer"].format(price=price_str, currency_symbol=CURRENCY_SYMBOL)
         builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="buy", offer_id=offer_id).pack()))
     builder.row(
         InlineKeyboardButton(text="✏️ Изменить", callback_data=OfferAction(action="edit", offer_id=offer_id).pack()),

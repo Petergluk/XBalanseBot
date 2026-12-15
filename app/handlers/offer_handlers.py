@@ -693,6 +693,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
         seller = res['seller']
         buyer = res['buyer']
         price = res['price']
+        price_str = format_amount(Decimal(str(price)))
         remaining_quantity = res['remaining_quantity']
         
         # Сделка успешна!
@@ -719,7 +720,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             updated_card_text = LEXICON_RU["msg_offer_card"].format(
                 title=escaped_title,
                 desc_part=desc_part,
-                price=price,
+                price=price_str,
                 currency_symbol=CURRENCY_SYMBOL,
                 seller_username=seller_username,
                 quantity_part=quantity_part,
@@ -752,7 +753,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                 title=escaped_title,
                 seller_username=seller_username,
                 buyer_username=buyer_username,
-                price=price,
+                price=price_str,
                 currency_symbol=CURRENCY_SYMBOL
             )
             
@@ -785,7 +786,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                 text=LEXICON_RU["msg_offer_purchase_success_seller"].format(
                     title=html.escape(offer['title']),
                     buyer_username=buyer_username,
-                    price=price,
+                    price=price_str,
                     currency_symbol=CURRENCY_SYMBOL
                 ),
                 parse_mode="HTML"
@@ -799,7 +800,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             buyer_msg = LEXICON_RU["msg_offer_purchase_success_buyer"].format(
                 title=html.escape(offer['title']),
                 seller_username=seller_username,
-                price=price,
+                price=price_str,
                 currency_symbol=CURRENCY_SYMBOL
             )
             if not seller_notified:
@@ -868,7 +869,7 @@ async def process_offer_cancel_in_group(callback: CallbackQuery, callback_data: 
         cancelled_text = LEXICON_RU["msg_offer_card_cancelled"].format(
             title=escape(offer['title']),
             seller_username=escape(raw_seller_username),
-            price=offer['price'],
+            price=format_amount(Decimal(str(offer['price'] or 0))),
             currency_symbol=CURRENCY_SYMBOL
         )
     try:
@@ -1292,7 +1293,8 @@ async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMCont
                 f"Отправьте текст описания (форматирование Telegram сохраняется):"
             )
     elif field == "price":
-        prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <b>{offer['price']}</b> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
+        cur_price_fmt = format_amount(Decimal(str(offer['price'] or 0)))
+        prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <b>{cur_price_fmt}</b> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
     elif field == "quantity":
         prompt_text = f"✏️ <b>Изменение количества</b> (объявление #{offer_id})\n\nТекущее: <b>{offer.get('quantity', 1)}</b> шт.\nОтправьте новое количество:"
     else:

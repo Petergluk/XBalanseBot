@@ -101,6 +101,29 @@ class ConnectionManager(BaseRepository):
                         UNIQUE (event_id, original_date)
                     )
                 """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS activity_passes (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        activity_id INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+                        remaining_sessions INTEGER NOT NULL DEFAULT 0 CHECK (remaining_sessions >= 0),
+                        total_purchased INTEGER NOT NULL DEFAULT 0,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        UNIQUE (user_id, activity_id)
+                    )
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS event_prepayments (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                        target_date DATE NOT NULL,
+                        amount NUMERIC(12, 2) NOT NULL,
+                        is_used BOOLEAN NOT NULL DEFAULT FALSE,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        UNIQUE (user_id, event_id, target_date)
+                    )
+                """)
 
                 # FIN-NEW-04: Разрешаем 2 проводки welcome_bonus (из Фонда id=0 и Казны id=treasury_id) при stepwise-начислении
                 await cur.execute("DROP INDEX IF EXISTS uq_transactions_welcome_bonus")
@@ -125,6 +148,7 @@ class ConnectionManager(BaseRepository):
                     'events_digest_template': LEXICON_RU["default_events_digest_template"],
                     'activities_description': '<b>🎨 Активности сообщества</b>',
                     'closed_club_enabled': '1',
+                    'prepayment_enabled': '0',
                     'demurrage_interval_days': '1',
                     'demurrage_last_run': '1970-01-01',
                     'welcome_group_enabled': '1',

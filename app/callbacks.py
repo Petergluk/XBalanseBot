@@ -160,3 +160,16 @@ class EventScheduleOverrideAction(CallbackData, prefix="eso"):
     event_id: int = 0
     orig_date: str = ""
     week: int = 0
+
+class PrepayAction(CallbackData, prefix="pp"):
+    """
+    Колбэк для предоплаты (абонементы на активность и оплата события сразу).
+    `action`: 'act_menu', 'act_ask', 'act_buy', 'evt_ask', 'evt_buy'
+    `target_id`: activity_id (для act_*) или event_id (для evt_*)
+    `count`: количество занятий в абонементе (4 / 8 / 12)
+    `target_date`: дата события YYYYMMDD (для evt_*)
+    """
+    action: str
+    target_id: int
+    count: int = 0
+    target_date: str = ""

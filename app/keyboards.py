@@ -24,7 +24,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
     EventEditAction, EventCreationAction, EventScheduleOverrideAction, SettingsAction, TransferAction,
-    ConfirmDeleteAction, OfferAction, HelpAction
+    ConfirmDeleteAction, OfferAction, HelpAction, PrepayAction
 )
 from app.utils import get_next_run_time, format_weekdays, parse_weekdays, WEEKDAYS_SHORT_RU
 from app.lexicon import LEXICON_RU
@@ -206,7 +206,7 @@ async def get_activities_keyboard(activities: list, user_subscriptions_ids: set,
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_menu"], callback_data=GeneralAction(action="main_menu").pack()))
     return builder.as_markup()
 
-async def get_activity_view_keyboard(activity_name: str, activity_id: int, events: list, is_subscribed: bool, is_admin: bool) -> InlineKeyboardMarkup:
+async def get_activity_view_keyboard(activity_name: str, activity_id: int, events: list, is_subscribed: bool, is_admin: bool, show_pass_button: bool = False, pass_sessions: int = 0) -> InlineKeyboardMarkup:
     """
     Создает клавиатуру для детального просмотра активности.
     Для администраторов добавляет панель управления.
@@ -247,6 +247,18 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_unsubscribe_activity"], callback_data=ActivityAction(action="unsubscribe_confirm", activity_id=activity_id).pack()))
         else:
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_subscribe_all_events"], callback_data=ActivityAction(action="subscribe", activity_id=activity_id).pack()))
+        if show_pass_button:
+            pass_btn_text = (
+                f"🎟 Абонемент (ост. {pass_sessions}) — докупить"
+                if pass_sessions > 0
+                else "🎟 Купить абонемент (оплатить вперёд)"
+            )
+            builder.row(
+                InlineKeyboardButton(
+                    text=pass_btn_text,
+                    callback_data=PrepayAction(action="act_menu", target_id=activity_id).pack(),
+                )
+            )
 
     if is_admin:
         has_recurring = any(e.get('event_type') == 'recurring' for e in events)
@@ -326,6 +338,8 @@ async def get_event_view_keyboard(
     is_admin: bool,
     single_cost_str: str | None = None,
     is_recurring: bool = False,
+    prepay_button_text: str | None = None,
+    prepay_callback_data: str | None = None,
 ) -> InlineKeyboardMarkup:
     """
     Создает клавиатуру для просмотра события.
@@ -355,6 +369,9 @@ async def get_event_view_keyboard(
         text = LEXICON_RU["btn_cancelled_auto"].format(date_str=date_str)
         cb = EventAction(action="register", event_id=event_id, target_date=target_date_str).pack()
         builder.row(InlineKeyboardButton(text=text, callback_data=cb))
+
+    if prepay_button_text and prepay_callback_data:
+        builder.row(InlineKeyboardButton(text=prepay_button_text, callback_data=prepay_callback_data))
 
     # Блок администратора
     if is_admin:
@@ -653,6 +670,17 @@ async def get_settings_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(
             text=closed_btn_text,
             callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack()
+        ),
+    )
+
+    # 5. Предоплата (абонементы на активности и оплата событий сразу)
+    prepay_flag = str(await db.get_setting("prepayment_enabled", "0")).strip().lower()
+    is_prepay_on = prepay_flag in ("1", "true", "yes")
+    prepay_btn_text = LEXICON_RU["btn_prepayment_on"] if is_prepay_on else LEXICON_RU["btn_prepayment_off"]
+    builder.row(
+        InlineKeyboardButton(
+            text=prepay_btn_text,
+            callback_data=SettingsAction(action="toggle_prepayment", enabled=not is_prepay_on).pack()
         ),
     )
     return builder.as_markup()

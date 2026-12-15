@@ -983,6 +983,18 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             else "🔓 Закрытый режим выключен (свободный вход)"
         )
 
+    elif action == "toggle_prepayment":
+        is_on = bool(callback_data.enabled)
+        await db.set_setting("prepayment_enabled", "1" if is_on else "0")
+        keyboard = await get_settings_keyboard()
+        await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
+        await callback.answer(
+            "💳 Предоплата включена: доступны абонементы в активностях и оплата событий сразу."
+            if is_on
+            else "💳 Предоплата выключена (ранее купленные абонементы и билеты продолжат действовать).",
+            show_alert=True,
+        )
+
     elif action == "back_to_settings":
         await state.clear()
         keyboard = await get_settings_keyboard()

@@ -50,7 +50,7 @@ from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID
 from app.lexicon import LEXICON_RU
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
-    EventScheduleOverrideAction, ConfirmDeleteAction
+    EventScheduleOverrideAction, ConfirmDeleteAction, PrepayAction
 )
 from app.utils import (
     is_admin, format_amount, get_next_run_time, get_next_run_info,
@@ -122,6 +122,30 @@ async def show_activities_list(target: Message | CallbackQuery):
             logger.debug(f"Message not modified on show_activities_list: {e}")
         await target.answer()
 
+MAX_PASS_SESSIONS = 24
+PASS_PACK_SIZES = (4, 8, 12)
+
+
+def _get_activity_pass_unit_price(events: list) -> Decimal | None:
+    """Возвращает стоимость 1 занятия для абонемента по активным платным событиям активности."""
+    prices: list[Decimal] = []
+    for e in events:
+        if get_next_run_time(
+            e['event_type'],
+            e.get('event_date'),
+            e.get('weekday'),
+            e.get('event_time'),
+            e.get('last_run'),
+            e.get('end_date'),
+            schedule_overrides=e.get('schedule_overrides'),
+        ) is None:
+            continue
+        cost_val = Decimal(str(e.get('cost') or 0))
+        if cost_val > 0:
+            prices.append(cost_val)
+    return max(prices) if prices else None
+
+
 async def _send_activity_details_message(target: Message | CallbackQuery, activity_id: int):
     """
     Внутренняя функция для отправки или редактирования сообщения с деталями активности.
@@ -171,13 +195,32 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
     if not actual_events_count:
         text += LEXICON_RU["msg_activity_no_events"]
 
+    prepay_on = await db.is_prepayment_enabled()
+    pass_sessions = 0
+    show_pass_button = False
+    if activity_id != GENERAL_ACTIVITY_ID:
+        pass_sessions = await db.get_activity_pass_sessions(user_id, activity_id)
+        if prepay_on and _get_activity_pass_unit_price(events) is not None:
+            show_pass_button = True
+
+    if pass_sessions > 0:
+        text += f"\n\n🎟 <i>Ваш абонемент: осталось <b>{pass_sessions}</b> зан. (списываются автоматически на старте).</i>"
+
     if is_subscribed and activity_id != GENERAL_ACTIVITY_ID:
         text += (
             "\n\n<i>✅ Вы подписаны на активность — деньги за каждое платное событие "
             "списываются автоматически в момент его начала.</i>"
         )
 
-    keyboard = await get_activity_view_keyboard(activity['name'], activity_id, events, is_subscribed, user_is_admin)
+    keyboard = await get_activity_view_keyboard(
+        activity['name'],
+        activity_id,
+        events,
+        is_subscribed,
+        user_is_admin,
+        show_pass_button=show_pass_button,
+        pass_sessions=pass_sessions,
+    )
 
     if isinstance(target, CallbackQuery):
         try:
@@ -353,13 +396,30 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
     ]
 
     is_subscribed_globally = await db.is_user_subscribed(user_telegram_id, event['activity_id'])
+    prepay_on = await db.is_prepayment_enabled()
+    existing_prepay = await db.get_event_prepayment(user_telegram_id, event_id, next_run_date)
+    pass_sessions = (
+        await db.get_activity_pass_sessions(user_telegram_id, event['activity_id'])
+        if event['activity_id'] != GENERAL_ACTIVITY_ID
+        else 0
+    )
+    sub_fee_dec = Decimal(str(event['cost'] or 0))
+    single_fee_dec = Decimal(str(single_cost_val or 0))
+    date_compact = next_run_date.strftime('%Y%m%d')
 
     keyboard = None
     if event['activity_id'] == GENERAL_ACTIVITY_ID or not allow_single:
-        if event['activity_id'] == GENERAL_ACTIVITY_ID:
+        if existing_prepay:
+            paid_str = format_amount(Decimal(str(existing_prepay['amount'])))
+            text_parts.append(
+                f"\n<i>✅ Оплачено заранее ({paid_str} {CURRENCY_SYMBOL}) на {next_run_date.strftime('%d.%m.%Y')} — повторного списания не будет.</i>"
+            )
+        elif event['activity_id'] == GENERAL_ACTIVITY_ID:
             text_parts.append(LEXICON_RU["msg_event_general_auto_notification"])
         elif is_subscribed_globally:
-            if Decimal(str(event['cost'] or 0)) > 0:
+            if sub_fee_dec > 0 and pass_sessions > 0:
+                text_parts.append(f"\n<i>🎟 Вы участвуете по подписке — на старте спишется 1 занятие из абонемента (осталось: {pass_sessions}).</i>")
+            elif sub_fee_dec > 0:
                 text_parts.append(f"\n<i>✅ Вы участвуете по подписке — {sub_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
             else:
                 text_parts.append("\n<i>✅ Вы участвуете по подписке на активность (бесплатно).</i>")
@@ -367,6 +427,19 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             text_parts.append(LEXICON_RU["msg_event_needs_global_subscription"])
 
         keyboard_builder = InlineKeyboardBuilder()
+        if (
+            prepay_on
+            and not existing_prepay
+            and pass_sessions == 0
+            and sub_fee_dec > 0
+            and (event['activity_id'] == GENERAL_ACTIVITY_ID or is_subscribed_globally)
+        ):
+            keyboard_builder.row(
+                InlineKeyboardButton(
+                    text=f"💳 Оплатить сейчас ({sub_cost_str} {CURRENCY_SYMBOL})",
+                    callback_data=PrepayAction(action="evt_ask", target_id=event_id, target_date=date_compact).pack(),
+                )
+            )
         if user_is_admin:
             if is_recurring:
                 keyboard_builder.row(
@@ -393,16 +466,38 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
         elif is_subscribed_globally:
             status = "registered_auto"
 
-        if status == "registered_auto":
-            if Decimal(str(event['cost'] or 0)) > 0:
+        if existing_prepay and status in ("registered_auto", "registered_manual"):
+            paid_str = format_amount(Decimal(str(existing_prepay['amount'])))
+            text_parts.append(
+                f"\n<i>✅ Оплачено заранее ({paid_str} {CURRENCY_SYMBOL}) на {next_run_date.strftime('%d.%m.%Y')} — повторного списания не будет.</i>"
+            )
+        elif status == "registered_auto":
+            if sub_fee_dec > 0 and pass_sessions > 0:
+                text_parts.append(f"\n<i>🎟 Вы участвуете по подписке — на старте спишется 1 занятие из абонемента (осталось: {pass_sessions}).</i>")
+            elif sub_fee_dec > 0:
                 text_parts.append(f"\n<i>✅ Вы участвуете по подписке — {sub_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
             else:
                 text_parts.append("\n<i>✅ Вы участвуете по подписке (бесплатно).</i>")
         elif status == "registered_manual":
-            if Decimal(str(single_cost_val or 0)) > 0:
+            if single_fee_dec > 0 and pass_sessions > 0:
+                text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} — на старте спишется 1 занятие из абонемента (осталось: {pass_sessions}).</i>")
+            elif single_fee_dec > 0:
                 text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} — {single_cost_str} {CURRENCY_SYMBOL} спишутся в момент начала события.</i>")
             else:
                 text_parts.append(f"\n<i>🎟 Вы записаны разово на {next_run_date.strftime('%d.%m.%Y')} (бесплатно).</i>")
+
+        prepay_btn_text = None
+        prepay_cb = None
+        if prepay_on and not existing_prepay and pass_sessions == 0:
+            if status == "registered_auto" and sub_fee_dec > 0:
+                prepay_btn_text = f"💳 Оплатить сейчас ({sub_cost_str} {CURRENCY_SYMBOL})"
+                prepay_cb = PrepayAction(action="evt_ask", target_id=event_id, target_date=date_compact).pack()
+            elif status == "registered_manual" and single_fee_dec > 0:
+                prepay_btn_text = f"💳 Оплатить сейчас ({single_cost_str} {CURRENCY_SYMBOL})"
+                prepay_cb = PrepayAction(action="evt_ask", target_id=event_id, target_date=date_compact).pack()
+            elif status == "unregistered" and single_fee_dec > 0:
+                prepay_btn_text = f"💳 Записаться и оплатить сейчас ({single_cost_str} {CURRENCY_SYMBOL})"
+                prepay_cb = PrepayAction(action="evt_ask", target_id=event_id, target_date=date_compact).pack()
 
         keyboard = await get_event_view_keyboard(
             event_id,
@@ -412,6 +507,8 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             user_is_admin,
             single_cost_str=f"{single_cost_str} {CURRENCY_SYMBOL}",
             is_recurring=is_recurring,
+            prepay_button_text=prepay_btn_text,
+            prepay_callback_data=prepay_cb,
         )
 
     if user_is_admin:
@@ -593,6 +690,325 @@ async def process_manual_registration(callback: CallbackQuery, callback_data: Ev
 
     # Обновляем карточку события в том же "activity"-контексте.
     await _view_event_from_activity(callback, EventAction(action="view_in_activity", event_id=event_id))
+
+
+# --- PREPAYMENT FLOW (ACTIVITY PASSES & EVENT PAY-NOW) ---
+
+@router.callback_query(PrepayAction.filter(F.action == "act_menu"))
+async def show_activity_pass_menu(callback: CallbackQuery, callback_data: PrepayAction):
+    """Показывает выбор пакета занятий (абонемента) для активности."""
+    if not await db.is_prepayment_enabled():
+        await callback.answer("Предоплата сейчас отключена.", show_alert=True)
+        await _send_activity_details_message(callback, callback_data.target_id)
+        return
+
+    activity_id = callback_data.target_id
+    activity = await db.get_activity(activity_id)
+    if not activity or activity_id == GENERAL_ACTIVITY_ID:
+        await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+        return
+
+    events = await db.get_events_for_activity(activity_id)
+    unit_price = _get_activity_pass_unit_price(events)
+    if unit_price is None:
+        await callback.answer("В этой активности нет платных занятий.", show_alert=True)
+        return
+
+    user = await db.get_user(telegram_id=callback.from_user.id)
+    balance_dec = Decimal(str(user['balance'])) if user else Decimal('0')
+    current_rem = await db.get_activity_pass_sessions(callback.from_user.id, activity_id)
+    available_slots = max(0, MAX_PASS_SESSIONS - current_rem)
+
+    unit_fmt = format_amount(unit_price)
+    bal_fmt = format_amount(balance_dec)
+    text = (
+        f"🎟 <b>Абонемент: {html.escape(activity['name'] or '')}</b>\n\n"
+        f"💰 Стоимость 1 занятия: <b>{unit_fmt} {CURRENCY_SYMBOL}</b>\n"
+        f"👛 Ваш баланс: <b>{bal_fmt} {CURRENCY_SYMBOL}</b>\n"
+        f"📦 Сейчас в абонементе: <b>{current_rem}</b> зан. (макс. {MAX_PASS_SESSIONS})\n\n"
+        f"<i>Оплаченные занятия списываются автоматически в момент начала события. "
+        f"Обратно на баланс орфы не возвращаются, но занятия не сгорают при переносе или заблаговременной отмене.</i>"
+    )
+
+    kb = InlineKeyboardBuilder()
+    added_any = False
+    for pack in PASS_PACK_SIZES:
+        if pack <= available_slots:
+            total_fmt = format_amount(unit_price * pack)
+            kb.row(
+                InlineKeyboardButton(
+                    text=f"🎟 {pack} занятий — {total_fmt} {CURRENCY_SYMBOL}",
+                    callback_data=PrepayAction(action="act_ask", target_id=activity_id, count=pack).pack(),
+                )
+            )
+            added_any = True
+
+    if not added_any:
+        text += f"\n\n✅ <i>У вас уже достигнут максимум ({MAX_PASS_SESSIONS} предоплаченных занятий).</i>"
+
+    kb.row(InlineKeyboardButton(text="⬅️ Назад к активности", callback_data=ActivityAction(action="view", activity_id=activity_id).pack()))
+    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(PrepayAction.filter(F.action == "act_ask"))
+async def confirm_activity_pass_purchase(callback: CallbackQuery, callback_data: PrepayAction):
+    """Экран подтверждения покупки абонемента."""
+    if not await db.is_prepayment_enabled():
+        await callback.answer("Предоплата сейчас отключена.", show_alert=True)
+        await _send_activity_details_message(callback, callback_data.target_id)
+        return
+
+    activity_id = callback_data.target_id
+    pack = int(callback_data.count or 0)
+    if pack not in PASS_PACK_SIZES:
+        await callback.answer("Неверный размер абонемента.", show_alert=True)
+        return
+
+    activity = await db.get_activity(activity_id)
+    if not activity:
+        await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+        return
+
+    events = await db.get_events_for_activity(activity_id)
+    unit_price = _get_activity_pass_unit_price(events)
+    if unit_price is None:
+        await callback.answer("В этой активности нет платных занятий.", show_alert=True)
+        return
+
+    total_cost = unit_price * pack
+    user = await db.get_user(telegram_id=callback.from_user.id)
+    balance_dec = Decimal(str(user['balance'])) if user else Decimal('0')
+
+    text = (
+        f"🎟 <b>Подтверждение абонемента</b>\n\n"
+        f"Активность: <b>{html.escape(activity['name'] or '')}</b>\n"
+        f"Количество занятий: <b>{pack}</b>\n"
+        f"К списанию сейчас: <b>{format_amount(total_cost)} {CURRENCY_SYMBOL}</b>\n"
+        f"Ваш баланс: <b>{format_amount(balance_dec)} {CURRENCY_SYMBOL}</b>\n\n"
+        f"<i>Орфы спишутся сразу и не возвращаются на баланс. "
+        f"Занятия будут автоматически тратиться в момент начала событий.</i>"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.row(
+        InlineKeyboardButton(
+            text=f"✅ Оплатить {format_amount(total_cost)} {CURRENCY_SYMBOL}",
+            callback_data=PrepayAction(action="act_buy", target_id=activity_id, count=pack).pack(),
+        )
+    )
+    kb.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=PrepayAction(action="act_menu", target_id=activity_id).pack(),
+        )
+    )
+    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(PrepayAction.filter(F.action == "act_buy"))
+async def execute_activity_pass_purchase(callback: CallbackQuery, callback_data: PrepayAction):
+    """Списывает орфы и начисляет занятия в абонемент."""
+    if not await db.is_prepayment_enabled():
+        await callback.answer("Предоплата сейчас отключена.", show_alert=True)
+        await _send_activity_details_message(callback, callback_data.target_id)
+        return
+
+    activity_id = callback_data.target_id
+    pack = int(callback_data.count or 0)
+    if pack not in PASS_PACK_SIZES:
+        await callback.answer("Неверный размер абонемента.", show_alert=True)
+        return
+
+    activity = await db.get_activity(activity_id)
+    if not activity:
+        await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+        return
+
+    events = await db.get_events_for_activity(activity_id)
+    unit_price = _get_activity_pass_unit_price(events)
+    if unit_price is None:
+        await callback.answer("В этой активности нет платных занятий.", show_alert=True)
+        return
+
+    total_cost = unit_price * pack
+    ok, reason, new_rem = await db.purchase_activity_pass(
+        telegram_id=callback.from_user.id,
+        activity_id=activity_id,
+        sessions_count=pack,
+        total_cost=total_cost,
+        activity_name=activity['name'] or f"Активность #{activity_id}",
+        max_sessions=MAX_PASS_SESSIONS,
+    )
+    if not ok:
+        if reason == "insufficient_funds":
+            await callback.answer(
+                f"❌ Недостаточно средств (нужно {format_amount(total_cost)} {CURRENCY_SYMBOL}).",
+                show_alert=True,
+            )
+        elif reason == "limit_exceeded":
+            await callback.answer(
+                f"❌ Превышен лимит абонемента (макс. {MAX_PASS_SESSIONS} занятий, сейчас у вас {new_rem}).",
+                show_alert=True,
+            )
+        else:
+            await callback.answer("❌ Не удалось оформить абонемент. Попробуйте позже.", show_alert=True)
+        return
+
+    alert_text = (
+        f"✅ Абонемент оформлен ({pack} зан. за {format_amount(total_cost)} {CURRENCY_SYMBOL})!\n\n"
+        f"🎟 Осталось предоплаченных занятий: {new_rem}. Они спишутся автоматически в момент начала событий."
+    )
+    await callback.answer(alert_text[:200], show_alert=True)
+    await _send_activity_details_message(callback, activity_id)
+
+
+def _parse_compact_date(raw: str) -> date | None:
+    if not raw or len(raw) != 8 or not raw.isdigit():
+        return None
+    try:
+        return date(int(raw[:4]), int(raw[4:6]), int(raw[6:8]))
+    except ValueError:
+        return None
+
+
+@router.callback_query(PrepayAction.filter(F.action == "evt_ask"))
+async def confirm_event_prepayment(callback: CallbackQuery, callback_data: PrepayAction):
+    """Экран подтверждения моментальной оплаты конкретного события."""
+    if not await db.is_prepayment_enabled():
+        await callback.answer("Предоплата сейчас отключена.", show_alert=True)
+        await show_event_card(callback, callback_data.target_id)
+        return
+
+    event_id = callback_data.target_id
+    target_date = _parse_compact_date(callback_data.target_date)
+    if target_date is None:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    event = await db.get_event(event_id)
+    if not event:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    existing = await db.get_event_prepayment(callback.from_user.id, event_id, target_date)
+    if existing:
+        await callback.answer("✅ Это событие уже оплачено заранее.", show_alert=True)
+        await show_event_card(callback, event_id)
+        return
+
+    is_subscribed = await db.is_user_subscribed(callback.from_user.id, event['activity_id'])
+    allow_single = bool(event.get('allow_manual_registration'))
+    if event['activity_id'] != GENERAL_ACTIVITY_ID and not allow_single and not is_subscribed:
+        await callback.answer("Для участия в этом событии сначала подпишитесь на активность.", show_alert=True)
+        return
+    raw_fee = (
+        event['cost']
+        if (is_subscribed or event['activity_id'] == GENERAL_ACTIVITY_ID)
+        else (event['single_cost'] if event.get('single_cost') is not None else event['cost'])
+    )
+    fee_dec = Decimal(str(raw_fee or 0))
+    if fee_dec <= 0:
+        await callback.answer("Это событие бесплатное — предоплата не требуется.", show_alert=True)
+        await show_event_card(callback, event_id)
+        return
+
+    user = await db.get_user(telegram_id=callback.from_user.id)
+    balance_dec = Decimal(str(user['balance'])) if user else Decimal('0')
+    event_name = event['name'] or event['activity_name'] or "Событие"
+
+    text = (
+        f"💳 <b>Оплата события заранее</b>\n\n"
+        f"Событие: <b>{html.escape(event_name)}</b>\n"
+        f"Дата: <b>{target_date.strftime('%d.%m.%Y')}</b>\n"
+        f"К списанию сейчас: <b>{format_amount(fee_dec)} {CURRENCY_SYMBOL}</b>\n"
+        f"Ваш баланс: <b>{format_amount(balance_dec)} {CURRENCY_SYMBOL}</b>\n\n"
+        f"<i>Орфы спишутся сразу, повторного списания на старте не будет. "
+        f"Оплата не возвращается при отказе, но сохраняется при переносе даты события.</i>"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.row(
+        InlineKeyboardButton(
+            text=f"✅ Оплатить {format_amount(fee_dec)} {CURRENCY_SYMBOL}",
+            callback_data=PrepayAction(action="evt_buy", target_id=event_id, target_date=callback_data.target_date).pack(),
+        )
+    )
+    kb.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=EventAction(action="view_in_activity", event_id=event_id).pack(),
+        )
+    )
+    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(PrepayAction.filter(F.action == "evt_buy"))
+async def execute_event_prepayment(callback: CallbackQuery, callback_data: PrepayAction):
+    """Проводит моментальную оплату конкретного события заранее."""
+    if not await db.is_prepayment_enabled():
+        await callback.answer("Предоплата сейчас отключена.", show_alert=True)
+        await show_event_card(callback, callback_data.target_id)
+        return
+
+    event_id = callback_data.target_id
+    target_date = _parse_compact_date(callback_data.target_date)
+    if target_date is None:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    event = await db.get_event(event_id)
+    if not event:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+
+    is_subscribed = await db.is_user_subscribed(callback.from_user.id, event['activity_id'])
+    allow_single = bool(event.get('allow_manual_registration'))
+    if event['activity_id'] != GENERAL_ACTIVITY_ID and not allow_single and not is_subscribed:
+        await callback.answer("Для участия в этом событии сначала подпишитесь на активность.", show_alert=True)
+        return
+    raw_fee = (
+        event['cost']
+        if (is_subscribed or event['activity_id'] == GENERAL_ACTIVITY_ID)
+        else (event['single_cost'] if event.get('single_cost') is not None else event['cost'])
+    )
+    fee_dec = Decimal(str(raw_fee or 0))
+    if fee_dec <= 0:
+        await callback.answer("Это событие бесплатное — предоплата не требуется.", show_alert=True)
+        await show_event_card(callback, event_id)
+        return
+
+    register_override = (event['activity_id'] != GENERAL_ACTIVITY_ID and allow_single and not is_subscribed)
+    event_name = event['name'] or event['activity_name'] or f"Событие #{event_id}"
+
+    ok, reason = await db.purchase_event_prepayment(
+        telegram_id=callback.from_user.id,
+        event_id=event_id,
+        target_date=target_date,
+        amount=fee_dec,
+        event_name=event_name,
+        register_override=register_override,
+    )
+    if not ok:
+        if reason == "already_prepaid":
+            await callback.answer("✅ Это событие уже оплачено заранее.", show_alert=True)
+            await show_event_card(callback, event_id)
+        elif reason == "insufficient_funds":
+            await callback.answer(
+                f"❌ Недостаточно средств (нужно {format_amount(fee_dec)} {CURRENCY_SYMBOL}).",
+                show_alert=True,
+            )
+        else:
+            await callback.answer("❌ Не удалось выполнить оплату. Попробуйте позже.", show_alert=True)
+        return
+
+    fee_fmt = format_amount(fee_dec)
+    alert_text = (
+        f"✅ Оплачено {fee_fmt} {CURRENCY_SYMBOL} на {target_date.strftime('%d.%m.%Y')}!\n\n"
+        f"В момент начала события повторного списания не будет — ссылка придёт в этот чат."
+    )
+    await callback.answer(alert_text[:200], show_alert=True)
+    await show_event_card(callback, event_id)
 
 
 # --- ADMIN FLOW: CREATE ACTIVITY ---

@@ -322,7 +322,81 @@ async def handle_payment_for_event(bot: Bot, event: dict, event_start_dt: dateti
                         notification_text += admin_participants_footer
                     notifications_to_send.append((user['telegram_id'], notification_text, None))
                     continue
-                # Получаем текущий баланс и статус кредита с блокировкой строки
+                # 1. Проверяем прямую предоплату (билет) на эту дату
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute(
+                        """
+                        SELECT id, amount FROM event_prepayments
+                        WHERE user_id = %s AND event_id = %s AND target_date = %s AND is_used = FALSE
+                        FOR UPDATE
+                        """,
+                        (user['id'], event['id'], next_run_dt.date()),
+                    )
+                    prepay_row = await cur.fetchone()
+                    if prepay_row:
+                        await cur.execute(
+                            "UPDATE event_prepayments SET is_used = TRUE WHERE id = %s",
+                            (prepay_row['id'],),
+                        )
+                        paid_str = format_amount(Decimal(str(prepay_row['amount'])))
+                        payment_info = f"✅ Занятие уже оплачено заранее ({paid_str} {CURRENCY_SYMBOL}). Повторного списания нет."
+                        notification_text = safe_format_template(
+                            start_reminder_tpl,
+                            event_name=escaped_event_name,
+                            event_description=html.escape(event_description),
+                            start_date=next_run_dt.strftime('%d.%m.%Y'),
+                            start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
+                            cost=paid_str,
+                            currency_symbol=CURRENCY_SYMBOL,
+                            link=event.get('link') or '—',
+                            payment_info=payment_info,
+                        )
+                        if user.get('is_admin'):
+                            notification_text += admin_participants_footer
+                        notifications_to_send.append((user['telegram_id'], notification_text, None))
+                        continue
+
+                    # 2. Проверяем абонемент на активность (остаток предоплаченных занятий)
+                    if event['activity_id'] != GENERAL_ACTIVITY_ID:
+                        await cur.execute(
+                            """
+                            SELECT id, remaining_sessions FROM activity_passes
+                            WHERE user_id = %s AND activity_id = %s AND remaining_sessions > 0
+                            FOR UPDATE
+                            """,
+                            (user['id'], event['activity_id']),
+                        )
+                        pass_row = await cur.fetchone()
+                        if pass_row:
+                            await cur.execute(
+                                """
+                                UPDATE activity_passes
+                                SET remaining_sessions = remaining_sessions - 1, updated_at = NOW()
+                                WHERE id = %s
+                                RETURNING remaining_sessions
+                                """,
+                                (pass_row['id'],),
+                            )
+                            updated_pass = await cur.fetchone()
+                            rem_left = int(updated_pass['remaining_sessions']) if updated_pass else 0
+                            payment_info = f"🎟 Списано 1 занятие из абонемента (осталось занятий: {rem_left})."
+                            notification_text = safe_format_template(
+                                start_reminder_tpl,
+                                event_name=escaped_event_name,
+                                event_description=html.escape(event_description),
+                                start_date=next_run_dt.strftime('%d.%m.%Y'),
+                                start_time=next_run_dt.strftime('%H:%M') + f" ({MSK_LABEL})",
+                                cost=format_amount(fee),
+                                currency_symbol=CURRENCY_SYMBOL,
+                                link=event.get('link') or '—',
+                                payment_info=payment_info,
+                            )
+                            if user.get('is_admin'):
+                                notification_text += admin_participants_footer
+                            notifications_to_send.append((user['telegram_id'], notification_text, None))
+                            continue
+
+                # 3. Получаем текущий баланс и статус кредита с блокировкой строки
                 async with conn.cursor(row_factory=dict_row) as cur:
                     await cur.execute("SELECT balance, grace_credit_used FROM users WHERE id = %s FOR UPDATE", (user['id'],))
                     db_user = await cur.fetchone()

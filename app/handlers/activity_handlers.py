@@ -457,7 +457,15 @@ async def process_activity_subscription(callback: CallbackQuery, callback_data: 
 async def process_manual_registration(callback: CallbackQuery, callback_data: EventAction):
     """Обрабатывает разовую регистрацию или отмену."""
     event_id = callback_data.event_id
-    event_date = callback_data.target_date # target_date теперь приходит как datetime.date
+    raw_target_date = callback_data.target_date
+    event_date: date | None = None
+    if isinstance(raw_target_date, date):
+        event_date = raw_target_date
+    elif isinstance(raw_target_date, str) and raw_target_date:
+        try:
+            event_date = date.fromisoformat(raw_target_date)
+        except ValueError:
+            event_date = None
     user_telegram_id = callback.from_user.id
 
     if event_date is None:
@@ -488,7 +496,7 @@ async def process_manual_registration(callback: CallbackQuery, callback_data: Ev
         await callback.answer(LEXICON_RU["msg_event_registration_cancelled"])
         # Undo message
         undo_kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="↩️ Вернуть регистрацию", callback_data=EventAction(action="register", event_id=event_id, target_date=event_date).pack())
+            InlineKeyboardButton(text="↩️ Вернуть регистрацию", callback_data=EventAction(action="register", event_id=event_id, target_date=event_date.isoformat()).pack())
         ]])
         await callback.message.answer(
             f"Вы отменили участие в <b>{event['name'] or event['activity_name']}</b> на {event_date.strftime('%d.%m.%Y')}.",

@@ -331,26 +331,27 @@ async def get_event_view_keyboard(
     """
     builder = InlineKeyboardBuilder()
     date_str = next_run_date.strftime('%d.%m')
+    target_date_str = next_run_date.isoformat() if isinstance(next_run_date, date) else str(next_run_date)
 
     # Блок регистрации для пользователя
     if registration_status == "registered_manual":
         text = LEXICON_RU["btn_registered_manual"].format(date_str=date_str)
-        cb = EventAction(action="cancel", event_id=event_id, target_date=next_run_date).pack()
+        cb = EventAction(action="cancel", event_id=event_id, target_date=target_date_str).pack()
         builder.row(InlineKeyboardButton(text=text, callback_data=cb))
     elif registration_status == "registered_auto":
         text = LEXICON_RU["btn_registered_auto"].format(date_str=date_str)
-        cb = EventAction(action="cancel", event_id=event_id, target_date=next_run_date).pack()
+        cb = EventAction(action="cancel", event_id=event_id, target_date=target_date_str).pack()
         builder.row(InlineKeyboardButton(text=text, callback_data=cb))
     elif registration_status == "unregistered":
         if single_cost_str:
             text = f"➕ Записаться разово на {date_str} ({single_cost_str})"
         else:
             text = LEXICON_RU["btn_register_event"].format(date_str=date_str)
-        cb = EventAction(action="register", event_id=event_id, target_date=next_run_date).pack()
+        cb = EventAction(action="register", event_id=event_id, target_date=target_date_str).pack()
         builder.row(InlineKeyboardButton(text=text, callback_data=cb))
     elif registration_status == "cancelled_auto":
         text = LEXICON_RU["btn_cancelled_auto"].format(date_str=date_str)
-        cb = EventAction(action="register", event_id=event_id, target_date=next_run_date).pack()
+        cb = EventAction(action="register", event_id=event_id, target_date=target_date_str).pack()
         builder.row(InlineKeyboardButton(text=text, callback_data=cb))
 
     # Блок администратора

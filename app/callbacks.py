@@ -54,11 +54,12 @@ class EventAction(CallbackData, prefix="evt"):
     Пример: `action="view"`, `action="register"`, `action="cancel"`,
     `action="edit_menu"`, `action="delete_confirm"`, `action="delete_final"`
     `target_date`: Используется для регистрации/отмены на конкретную дату
-                   для регулярных событий.
+                   для регулярных событий (ISO-строка 'YYYY-MM-DD', т.к. aiogram 3
+                   не сериализует datetime.date напрямую в CallbackData).
     """
     action: str
     event_id: int
-    target_date: Optional[date] = None
+    target_date: Optional[str] = None
 
 class EventEditAction(CallbackData, prefix="evt_edit"):
     """

@@ -91,6 +91,18 @@ def _format_budget_label(price) -> str:
     return f"{format_amount(val)} {CURRENCY_SYMBOL}"
 
 
+def _format_offer_quantity_part(quantity: int, initial_quantity: Optional[int] = None) -> str:
+    qty = max(0, int(quantity or 0))
+    init_qty = int(initial_quantity) if initial_quantity is not None else qty
+    if init_qty < qty:
+        init_qty = qty
+    if init_qty <= 1:
+        return ""
+    if qty < init_qty:
+        return f"<b>Количество:</b> осталось {qty} из {init_qty} шт.\n"
+    return f"<b>Количество:</b> {qty} шт.\n"
+
+
 def _build_offer_card_text(
     *,
     offer_type: str,
@@ -100,11 +112,12 @@ def _build_offer_card_text(
     seller_username: str,
     quantity: int,
     expires_str: str,
+    initial_quantity: Optional[int] = None,
 ) -> str:
     escaped_title = escape(title or "")
     escaped_desc = _safe_offer_desc_html(description) if description else ""
     desc_part = f"<b>Описание:</b> {escaped_desc}\n" if description else ""
-    quantity_part = f"<b>Количество:</b> {quantity} шт.\n" if int(quantity or 1) > 1 else ""
+    quantity_part = _format_offer_quantity_part(quantity, initial_quantity)
     expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
     if offer_type == "request":
         return LEXICON_RU["msg_request_card"].format(
@@ -698,7 +711,14 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
         
         # Сделка успешна!
         # 1. Отвечаем во всплывающем окне
-        await callback.answer("✅ Покупка успешно совершена!", show_alert=True)
+        init_qty = int(offer.get('initial_quantity') or remaining_quantity or 1)
+        if remaining_quantity > 0 and init_qty > 1:
+            await callback.answer(
+                f"✅ Покупка успешно совершена! Осталось: {remaining_quantity} из {init_qty} шт.",
+                show_alert=True,
+            )
+        else:
+            await callback.answer("✅ Покупка успешно совершена!", show_alert=True)
         
         # 2. Обновляем сообщение в группе
         raw_seller_username = seller['username'] if seller['username'] else f"id{seller['telegram_id']}"
@@ -709,24 +729,19 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
         escaped_title = escape(offer['title'])
         
         if remaining_quantity > 0:
-            # Сделка совершена, но товар еще остался
-            escaped_desc = _safe_offer_desc_html(offer['description']) if offer['description'] else ""
-            desc_part = f"<b>Описание:</b> {escaped_desc}\n" if offer['description'] else ""
-            quantity_part = f"<b>Количество:</b> {remaining_quantity} шт.\n" if remaining_quantity > 1 else ""
-            
+            # Сделка совершена, но товар еще остался — обновляем счётчик «осталось X из Y шт.»
             expires_str = offer['expires_at'].strftime("%d.%m.%Y")
-            expiry_part = f"<b>Срок действия:</b> до {expires_str}\n"
-            
-            updated_card_text = LEXICON_RU["msg_offer_card"].format(
-                title=escaped_title,
-                desc_part=desc_part,
-                price=price_str,
-                currency_symbol=CURRENCY_SYMBOL,
-                seller_username=seller_username,
-                quantity_part=quantity_part,
-                expiry_part=expiry_part
+            updated_card_text = _build_offer_card_text(
+                offer_type=offer.get('offer_type') or 'offer',
+                title=offer['title'],
+                description=offer.get('description'),
+                price=price,
+                seller_username=raw_seller_username,
+                quantity=remaining_quantity,
+                expires_str=expires_str,
+                initial_quantity=init_qty,
             )
-            keyboard = get_offer_group_keyboard(offer_id, price)
+            keyboard = get_offer_group_keyboard(offer_id, price, offer_type=offer.get('offer_type') or 'offer')
             
             try:
                 if callback.message.photo:
@@ -1103,6 +1118,7 @@ def _format_live_offer_card(offer: dict) -> str:
         seller_username=raw_seller,
         quantity=int(offer.get("quantity") or 1),
         expires_str=expires_str,
+        initial_quantity=offer.get("initial_quantity"),
     )
 
 

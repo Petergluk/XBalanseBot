@@ -30,9 +30,9 @@ class OfferRepository(BaseRepository):
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, expires_at, offer_type)
-                       VALUES (%s, %s, %s, %s, %s, 'active', %s, CURRENT_TIMESTAMP + %s * interval '1 day', %s) RETURNING id""",
-                    (user['id'], title, description, price, photo_id, quantity, duration_days, clean_type)
+                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, initial_quantity, expires_at, offer_type)
+                       VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, CURRENT_TIMESTAMP + %s * interval '1 day', %s) RETURNING id""",
+                    (user['id'], title, description, price, photo_id, quantity, quantity, duration_days, clean_type)
                 )
                 row = await cur.fetchone()
                 return row[0]
@@ -76,8 +76,11 @@ class OfferRepository(BaseRepository):
             set_clauses.append("price = %s")
             params.append(Decimal(str(fields["price"])))
         if "quantity" in fields:
+            qty_val = int(fields["quantity"])
             set_clauses.append("quantity = %s")
-            params.append(int(fields["quantity"]))
+            params.append(qty_val)
+            set_clauses.append("initial_quantity = GREATEST(COALESCE(initial_quantity, %s), %s)")
+            params.extend([qty_val, qty_val])
         if "duration_days" in fields:
             set_clauses.append("expires_at = CURRENT_TIMESTAMP + %s * interval '1 day'")
             params.append(int(fields["duration_days"]))
@@ -192,13 +195,14 @@ class OfferRepository(BaseRepository):
                 # 8. Увеличиваем счетчик транзакций
                 await conn.execute("UPDATE users SET transaction_count = transaction_count + 1 WHERE id IN (%s, %s)", (buyer['id'], seller['id']))
                 
-                # 9. Уменьшаем количество и обновляем статус
-                new_quantity = offer['quantity'] - 1
+                # 9. Уменьшаем количество и сохраняем исходное количество
+                new_quantity = max(0, int(offer['quantity']) - 1)
+                init_quantity = int(offer['initial_quantity']) if offer.get('initial_quantity') is not None else int(offer['quantity'])
                 new_status = 'sold' if new_quantity <= 0 else 'active'
                 
                 await conn.execute(
-                    "UPDATE offers SET quantity = %s, status = %s, buyer_id = %s WHERE id = %s",
-                    (new_quantity, new_status, buyer['id'], offer_id)
+                    "UPDATE offers SET quantity = %s, initial_quantity = %s, status = %s, buyer_id = %s WHERE id = %s",
+                    (new_quantity, init_quantity, new_status, buyer['id'], offer_id)
                 )
                 
                 # Получаем обновленное объявление
@@ -304,10 +308,11 @@ class OfferRepository(BaseRepository):
                     await conn.execute("UPDATE users SET transaction_count = transaction_count + 1 WHERE id IN (%s, %s)", (author['id'], responder['id']))
 
                 new_quantity = max(0, int(offer['quantity']) - 1)
+                init_quantity = int(offer['initial_quantity']) if offer.get('initial_quantity') is not None else int(offer['quantity'])
                 new_status = 'sold' if new_quantity <= 0 else 'active'
                 await conn.execute(
-                    "UPDATE offers SET quantity = %s, status = %s, buyer_id = %s WHERE id = %s",
-                    (new_quantity, new_status, responder['id'], offer_id)
+                    "UPDATE offers SET quantity = %s, initial_quantity = %s, status = %s, buyer_id = %s WHERE id = %s",
+                    (new_quantity, init_quantity, new_status, responder['id'], offer_id)
                 )
                 async with conn.cursor(row_factory=dict_row) as cur:
                     await cur.execute("SELECT * FROM offers WHERE id = %s", (offer_id,))

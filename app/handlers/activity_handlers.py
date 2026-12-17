@@ -385,7 +385,7 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
         cost_display = f"{sub_cost_str} {CURRENCY_SYMBOL}"
 
     escaped_event_desc = html.escape((event_description or "").strip())
-    description_block = f"\n\n<blockquote>{escaped_event_desc}</blockquote>" if escaped_event_desc else ""
+    description_block = f"\n\n{escaped_event_desc}" if escaped_event_desc else ""
     text_parts = [
         LEXICON_RU["msg_event_details"].format(
             event_name=html.escape(event_name or ""),

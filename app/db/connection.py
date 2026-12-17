@@ -90,6 +90,7 @@ class ConnectionManager(BaseRepository):
 
                 await cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_reminder_minutes INTEGER DEFAULT NULL")
                 await cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS offer_type VARCHAR(16) NOT NULL DEFAULT 'offer'")
+                await cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS initial_quantity INTEGER DEFAULT NULL")
                 await cur.execute("""
                     CREATE TABLE IF NOT EXISTS event_schedule_overrides (
                         id SERIAL PRIMARY KEY,

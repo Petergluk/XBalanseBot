@@ -148,6 +148,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
         run: |
           set -euo pipefail
 
@@ -171,12 +172,21 @@ jobs:
           RESP_FILE="$(mktemp)"
           trap 'rm -f "$RESP_FILE"' EXIT
 
-          HTTP_CODE="$(curl -sS -o "$RESP_FILE" -w '%{http_code}' -X POST \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-            -F "chat_id=${TELEGRAM_CHAT_ID}" \
-            -F "document=@${FILE_PATH}" \
-            -F "caption=${CAPTION}" \
-            -F "parse_mode=HTML")"
+          THREAD_ID="$(printf '%s' "${TELEGRAM_THREAD_ID:-}" | tr -d '[:space:]')"
+          CURL_ARGS=(
+            -sS -o "$RESP_FILE" -w '%{http_code}' -X POST
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+            -F "chat_id=${TELEGRAM_CHAT_ID}"
+            -F "document=@${FILE_PATH}"
+            -F "caption=${CAPTION}"
+            -F "parse_mode=HTML"
+          )
+          if [ -n "$THREAD_ID" ] && [ "$THREAD_ID" != "0" ]; then
+            echo "[i] Sending into topic (message_thread_id=$THREAD_ID)..."
+            CURL_ARGS+=(-F "message_thread_id=${THREAD_ID}")
+          fi
+
+          HTTP_CODE="$(curl "${CURL_ARGS[@]}")"
 
           if [ "$HTTP_CODE" != "200" ]; then
             echo "❌ Error: Telegram API returned HTTP $HTTP_CODE"

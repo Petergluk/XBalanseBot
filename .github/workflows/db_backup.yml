@@ -24,80 +24,146 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Очищаем случайные пробелы/переносы строк/кавычки из секрета
-          CLEAN_URL="$(printf '%s' "$DATABASE_URL" | tr -d '\r\n' | sed -E "s/^[[:space:]'\"]+//; s/[[:space:]'\"]+$//")"
+          ENV_FILE="$(mktemp)"
+          ERR_FILE="$(mktemp)"
+          chmod 600 "$ENV_FILE" "$ERR_FILE"
+          trap 'rm -f "$ENV_FILE" "$ERR_FILE"' EXIT
 
-          if [ -z "$CLEAN_URL" ]; then
-            echo "❌ Error: DATABASE_URL secret is empty or not set in GitHub Actions Secrets!"
-            echo "   Проверьте: Settings -> Secrets and variables -> Actions -> DATABASE_URL"
-            exit 1
-          fi
+          # Безопасный разбор DATABASE_URL без утечки пароля/подстрок в логи.
+          # Используем libpq env-переменные (PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE),
+          # чтобы спецсимволы в пароле (@, :, #, ?, /, %) работали без ошибок URL-кодирования.
+          if ! ENV_FILE="$ENV_FILE" python3 - <<'PY'
+          import os, re, shlex, sys
+          from urllib.parse import parse_qs, unquote
 
-          # Нормализуем схему (postgres:// или postgresql+psycopg:// -> postgresql://)
-          CLEAN_URL="$(printf '%s' "$CLEAN_URL" | sed -E 's|^postgres(ql)?(\+[a-z0-9_]+)?://|postgresql://|')"
+          raw = os.environ.get("DATABASE_URL", "")
+          # Убираем пробелы/переносы строк/кавычки и случайный префикс DATABASE_URL=
+          raw = raw.replace("\r", "").replace("\n", "").strip()
+          if raw.startswith("DATABASE_URL="):
+              raw = raw.split("=", 1)[1].strip()
+          raw = raw.strip("'\"")
 
-          # Безопасная диагностика URL без вывода пароля в логи
-          DIAG_OUTPUT="$(CLEAN_URL="$CLEAN_URL" python3 - <<'PY'
-          import os, sys
-          from urllib.parse import urlsplit, parse_qs
+          if not raw:
+              print("::error::Секрет DATABASE_URL пуст или не задан в GitHub Actions Secrets.", file=sys.stderr)
+              sys.exit(1)
 
-          url = os.environ["CLEAN_URL"]
-          parts = urlsplit(url)
-          if parts.scheme not in ("postgresql", "postgres"):
-              print(f"::error::Неожиданная схема в DATABASE_URL: {parts.scheme!r} (ожидается postgresql://)", file=sys.stderr)
-              sys.exit(2)
+          if "://" not in raw:
+              print("::error::Неверный формат DATABASE_URL: отсутствует '://'. Ожидается postgresql://user:password@host:5432/postgres", file=sys.stderr)
+              sys.exit(1)
 
-          host = parts.hostname or ""
-          port = parts.port or 5432
-          db = (parts.path or "").lstrip("/") or "(empty)"
-          user = parts.username or "(empty)"
-          qs = parse_qs(parts.query)
-          sslmode = qs.get("sslmode", ["(not set)"])[0]
+          scheme, rest = raw.split("://", 1)
+          scheme_base = scheme.split("+", 1)[0].lower()
+          if scheme_base not in ("postgresql", "postgres"):
+              print(f"::error::Неожиданная схема в DATABASE_URL: {scheme_base!r} (ожидается postgresql или postgres).", file=sys.stderr)
+              sys.exit(1)
 
-          # Маскируем username, оставляя только префикс до точки (например postgres.***)
-          masked_user = user.split(".")[0] + ".***" if "." in user else (user[:3] + "***" if len(user) > 3 else "***")
-          print(f"[i] Target DB: host={host} port={port} db={db} user={masked_user} sslmode={sslmode}")
+          if "@" not in rest:
+              print("::error::Неверный формат DATABASE_URL: отсутствует '@' между паролем и хостом.", file=sys.stderr)
+              sys.exit(1)
+
+          # Берём ПОСЛЕДНИЙ '@' — корректно работает, даже если '@' встречается внутри пароля
+          creds, host_part = rest.rsplit("@", 1)
+          if ":" not in creds:
+              print("::error::Неверный формат DATABASE_URL: отсутствует ':' между логином и паролем.", file=sys.stderr)
+              sys.exit(1)
+
+          user_raw, pass_raw = creds.split(":", 1)
+          user = unquote(user_raw)
+          # Если пароль уже содержит URL-escape (%XX), декодируем; иначе берём как есть
+          password = unquote(pass_raw) if re.search(r"%[0-9A-Fa-f]{2}", pass_raw) else pass_raw
+
+          if "[YOUR-PASSWORD]" in password:
+              print("::error::В DATABASE_URL осталась заглушка [YOUR-PASSWORD]! Скопируйте готовую строку с паролем из Koyeb.", file=sys.stderr)
+              sys.exit(1)
+
+          # Разбираем host[:port][/dbname][?query] БЕЗ печати сырых значений при ошибке
+          if "?" in host_part:
+              host_path, query_str = host_part.split("?", 1)
+          else:
+              host_path, query_str = host_part, ""
+
+          if "#" in query_str:
+              query_str = query_str.split("#", 1)[0]
+          if "#" in host_path:
+              host_path = host_path.split("#", 1)[0]
+
+          if "/" in host_path:
+              host_port, db_path = host_path.split("/", 1)
+          else:
+              host_port, db_path = host_path, "postgres"
+
+          dbname = unquote(db_path.split("/", 1)[0]) or "postgres"
+
+          if host_port.startswith("[") and "]" in host_port:
+              # IPv6 literal [::1]:5432
+              idx = host_port.index("]")
+              host = host_port[1:idx]
+              port_str = host_port[idx+1:].lstrip(":") or "5432"
+          elif ":" in host_port:
+              host, port_str = host_port.rsplit(":", 1)
+          else:
+              host, port_str = host_port, "5432"
 
           if not host:
-              print("::error::Не удалось определить host из DATABASE_URL. Проверьте спецсимволы в пароле (закодируйте через URL-encoding).", file=sys.stderr)
-              sys.exit(2)
+              print("::error::Не удалось определить host из DATABASE_URL.", file=sys.stderr)
+              sys.exit(1)
+
+          if not port_str.isdigit():
+              print("::error::Не удалось определить числовой порт из DATABASE_URL. Проверьте, что после '@' идёт адрес вида host:5432/postgres.", file=sys.stderr)
+              sys.exit(1)
+
+          qs = parse_qs(query_str)
+          sslmode = qs.get("sslmode", [""])[0].strip()
+          if not sslmode and "supabase" in host.lower():
+              sslmode = "require"
+
+          masked_user = user.split(".")[0] + ".***" if "." in user else (user[:3] + "***" if len(user) > 3 else "***")
+          print(f"[i] Target DB: host={host} port={port_str} db={dbname} user={masked_user} sslmode={sslmode or '(default)'}")
 
           if host.startswith("db.") and host.endswith(".supabase.co"):
               print("::warning::Используется прямой хост Supabase (часто только IPv6). На раннерах GitHub Actions (IPv4) это даёт 'Network is unreachable'. Используйте Session Pooler (*pooler.supabase.com:5432).")
 
-          if "pooler.supabase.com" in host and port == 6543:
-              print("::warning::Используется Transaction Pooler (порт 6543). pg_dump с ним часто падает. Переключите порт/строку на Session Pooler (порт 5432).")
+          if "pooler.supabase.com" in host and int(port_str) == 6543:
+              print("::warning::Используется Transaction Pooler (порт 6543). pg_dump с ним часто падает. Переключите на Session Pooler (порт 5432).")
 
-          if sslmode == "(not set)" and "supabase" in host:
-              print("NEEDS_SSLMODE=1")
+          with open(os.environ["ENV_FILE"], "w", encoding="utf-8") as ef:
+              ef.write(f"export PGHOST={shlex.quote(host)}\n")
+              ef.write(f"export PGPORT={shlex.quote(port_str)}\n")
+              ef.write(f"export PGDATABASE={shlex.quote(dbname)}\n")
+              ef.write(f"export PGUSER={shlex.quote(user)}\n")
+              ef.write(f"export PGPASSWORD={shlex.quote(password)}\n")
+              if sslmode:
+                  ef.write(f"export PGSSLMODE={shlex.quote(sslmode)}\n")
+              ef.write("export PGCONNECT_TIMEOUT=15\n")
           PY
-          )"
-          echo "$DIAG_OUTPUT"
-
-          if printf '%s\n' "$DIAG_OUTPUT" | grep -q "^NEEDS_SSLMODE=1$"; then
-            export PGSSLMODE=require
-            echo "[i] sslmode не задан в URL — включаем PGSSLMODE=require"
+          then
+            exit 1
           fi
-          export PGCONNECT_TIMEOUT=15
+
+          # shellcheck disable=SC1090
+          source "$ENV_FILE"
 
           mask_creds() {
-            sed -E 's#://[^/@[:space:]]+@#://***:***@#g'
+            python3 -c '
+          import os, sys
+          pw = os.environ.get("PGPASSWORD", "")
+          for line in sys.stdin:
+              if pw and len(pw) >= 3:
+                  line = line.replace(pw, "***")
+              sys.stdout.write(line)
+          '
           }
 
           echo "[+] Checking server connectivity and PostgreSQL version..."
-          ERR_FILE="$(mktemp)"
-          trap 'rm -f "$ERR_FILE"' EXIT
-
-          if ! SERVER_VERSION_NUM="$(psql "$CLEAN_URL" -Atc "SHOW server_version_num;" 2>"$ERR_FILE")"; then
+          if ! SERVER_VERSION_NUM="$(psql -Atc "SHOW server_version_num;" 2>"$ERR_FILE")"; then
             echo "❌ Error: Не удалось подключиться к PostgreSQL через psql."
             mask_creds < "$ERR_FILE" || true
             echo ""
             echo "Типичные причины на Supabase + GitHub Actions:"
             echo "  1. Прямой адрес db.<ref>.supabase.co работает по IPv6, а GitHub Actions использует IPv4."
-            echo "     Возьмите строку Session Pooler (*pooler.supabase.com:5432) в Supabase -> Connect."
-            echo "  2. Неверный пароль или спецсимволы в пароле (@, #, %, :, /), не закодированные через URL-encoding."
+            echo "     Возьмите строку Session Pooler (*pooler.supabase.com:5432)."
+            echo "  2. Неверный пароль или проект Supabase приостановлен (paused)."
             echo "  3. Используется Transaction Pooler (порт 6543) вместо Session Pooler (порт 5432)."
-            echo "  4. Проект Supabase приостановлен (paused) или сменился пароль БД."
             exit 1
           fi
 
@@ -125,7 +191,7 @@ jobs:
           echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
 
           echo "[+] Dumping database to $FILENAME..."
-          if ! "$PG_DUMP_BIN" "$CLEAN_URL" > "$FILENAME" 2>"$ERR_FILE"; then
+          if ! "$PG_DUMP_BIN" > "$FILENAME" 2>"$ERR_FILE"; then
             echo "❌ Error: pg_dump завершился с ошибкой."
             mask_creds < "$ERR_FILE" || true
             rm -f "$FILENAME"

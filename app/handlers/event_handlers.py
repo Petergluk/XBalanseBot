@@ -79,7 +79,7 @@ from app.utils import add_message_id_to_state
 
 # --- USER COMMANDS ---
 
-@router.message(Command("event", ignore_case=True))
+@router.message(Command("event", ignore_case=True), F.chat.type == "private")
 async def cmd_event(target: Message | CallbackQuery):
     events = await db.get_all_events()
     if not events:
@@ -140,7 +140,7 @@ async def back_to_events_list(callback: CallbackQuery):
 
 # --- ADMIN: CREATE EVENT (REWORKED FSM) ---
 
-@router.message(Command("create_event", ignore_case=True))
+@router.message(Command("create_event", ignore_case=True), F.chat.type == "private")
 async def cmd_create_event(message: Message, state: FSMContext):
     if not await is_admin(message.from_user.id):
         await message.reply(LEXICON_RU["err_no_admin_rights"])

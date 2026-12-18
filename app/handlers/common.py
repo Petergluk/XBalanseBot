@@ -140,7 +140,7 @@ async def _route_start_payload(target: Message | CallbackQuery, payload: str, us
     return False
 
 
-@router.message(CommandStart(ignore_case=True))
+@router.message(CommandStart(ignore_case=True), F.chat.type == "private")
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject = None):
     """
     Обработчик команды /start (включая deep-link переходы из еженедельной афиши).
@@ -317,7 +317,7 @@ async def process_get_invite_link(callback: CallbackQuery):
     await callback.answer()
     await send_invite_link(callback)
 
-@router.message(Command("join", "link", ignore_case=True))
+@router.message(Command("join", "link", ignore_case=True), F.chat.type == "private")
 async def cmd_join_group(message: Message):
     """Обработчик команд /join и /link для получения ссылки на группу."""
     from app.config import SUPER_ADMIN_ID
@@ -334,7 +334,7 @@ async def cmd_join_group(message: Message):
     await send_invite_link(message)
 
 
-@router.message(Command("invite", ignore_case=True))
+@router.message(Command("invite", ignore_case=True), F.chat.type == "private")
 async def cmd_invite(message: Message):
     """
     Генерирует персональную ссылку-приглашение в бот.

@@ -289,7 +289,7 @@ async def show_main_menu(message: Message | CallbackQuery):
             await message.bot.send_message(message.from_user.id, text, reply_markup=keyboard, parse_mode="HTML")
         await message.answer()
 
-@router.message(Command("menu", ignore_case=True), StateFilter("*"))
+@router.message(Command("menu", ignore_case=True), F.chat.type == "private", StateFilter("*"))
 async def cmd_menu(message: Message, state: FSMContext = None):
     if state is not None:
         await state.clear()
@@ -440,7 +440,7 @@ async def process_menu_send(callback: CallbackQuery, state: FSMContext):
 
 # --- СУЩЕСТВУЮЩИЕ КОМАНДЫ (продолжают работать автономно) ---
 
-@router.message(Command("balance", "баланс", ignore_case=True), StateFilter("*"))
+@router.message(Command("balance", "баланс", ignore_case=True), F.chat.type == "private", StateFilter("*"))
 async def cmd_balance(message: Message, state: FSMContext = None):
     if state is not None:
         await state.clear()
@@ -669,7 +669,7 @@ async def perform_transfer_and_notify(message: Message | CallbackQuery, state: F
         logger.error(f"Transaction failed between users {sender.id} -> {recipient['telegram_id']}: {e}", exc_info=True)
         await bot.send_message(chat_id, LEXICON_RU["err_transfer_failed"])
 
-@router.message(Command("history", ignore_case=True), StateFilter("*"))
+@router.message(Command("history", ignore_case=True), F.chat.type == "private", StateFilter("*"))
 async def cmd_history(message: Message, state: FSMContext = None):
     if state is not None:
         await state.clear()
@@ -716,7 +716,7 @@ async def cmd_gdp(message: Message, state: FSMContext = None):
     await message.answer(response, reply_markup=kb, parse_mode="HTML")
 
 
-@router.message(Command("remind", ignore_case=True), StateFilter("*"))
+@router.message(Command("remind", ignore_case=True), F.chat.type == "private", StateFilter("*"))
 async def cmd_remind(message: Message, state: FSMContext = None, scheduler = None):
     """
     Продвинутая команда персональной настройки времени предварительного напоминания для всех событий:

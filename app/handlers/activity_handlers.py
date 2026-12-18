@@ -238,7 +238,7 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
 
 # --- USER FLOW ---
 
-@router.message(Command("activity", "activities", "afisha", ignore_case=True))
+@router.message(Command("activity", "activities", "afisha", ignore_case=True), F.chat.type == "private")
 async def cmd_activity(message: Message):
     """Шаг 1: Показывает список всех активностей (категорий)."""
     await show_activities_list(message)
@@ -1020,7 +1020,7 @@ async def start_activity_creation(message: Message, state: FSMContext):
     await state.set_state(ActivityCreationStates.waiting_for_name)
     await message.answer(LEXICON_RU["msg_activity_ask_name"], reply_markup=get_cancel_dialog_keyboard(), parse_mode="HTML")
 
-@router.message(Command("create_act", ignore_case=True))
+@router.message(Command("create_act", ignore_case=True), F.chat.type == "private")
 async def cmd_create_activity(message: Message, state: FSMContext):
     """Обработчик команды /create_act. Проверяет права и запускает FSM."""
     if not await is_admin(message.from_user.id):

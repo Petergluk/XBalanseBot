@@ -169,7 +169,7 @@ async def cmd_cancel_offer_creation(message: Message, state: FSMContext, bot: Bo
     await cancel_offer_creation(message, state, bot)
 
 # --- Начало создания объявления (команда /offer и инлайн-кнопка) ---
-@router.message(Command("offer", "create_offer", ignore_case=True))
+@router.message(Command("offer", "create_offer", ignore_case=True), F.chat.type == "private")
 async def cmd_offer_creation(message: Message, state: FSMContext):
     user_id = message.from_user.id
     user = await db.get_user(telegram_id=user_id)

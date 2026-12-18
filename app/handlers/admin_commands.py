@@ -141,7 +141,7 @@ async def _change_balance(
 
 # --- INFO & USER MANAGEMENT COMMANDS ---
 
-@router.message(Command("gide", "гид", ignore_case=True))
+@router.message(Command("gide", "гид", ignore_case=True), F.chat.type == "private")
 async def cmd_gide(message: Message):
     from app.handlers.user_commands import ensure_role_bottom_keyboard
     await ensure_role_bottom_keyboard(message.bot, message.from_user.id, user_is_admin=True)
@@ -149,11 +149,11 @@ async def cmd_gide(message: Message):
     gide_text = await format_help_text(LEXICON_RU.get("help_admin_main", LEXICON_RU["gide_text"]))
     await message.answer(gide_text, reply_markup=get_admin_help_keyboard("help_admin_main"), parse_mode="HTML")
 
-@router.message(Command("test", ignore_case=True))
+@router.message(Command("test", ignore_case=True), F.chat.type == "private")
 async def cmd_test(message: Message):
     await message.answer(LEXICON_RU["test_commands"], parse_mode="HTML")
 
-@router.message(Command("reset", ignore_case=True))
+@router.message(Command("reset", ignore_case=True), F.chat.type == "private")
 async def cmd_reset(message: Message):
     """Полное удаление пользователя из базы данных и возврат баланса в Игровую казну."""
     from app.config import SUPER_ADMIN_ID
@@ -269,7 +269,7 @@ async def cmd_reset(message: Message):
         parse_mode="HTML"
     )
 
-@router.message(Command("rebalance", ignore_case=True))
+@router.message(Command("rebalance", ignore_case=True), F.chat.type == "private")
 async def cmd_rebalance(message: Message):
     """Балансировка экономики: выравнивает общую денежную массу до Σ = 0 через Игровую казну."""
     from app.config import SUPER_ADMIN_ID
@@ -311,7 +311,7 @@ async def cmd_rebalance(message: Message):
         parse_mode="HTML"
     )
 
-@router.message(Command("users", ignore_case=True))
+@router.message(Command("users", ignore_case=True), F.chat.type == "private")
 async def cmd_users(message: Message):
     # Loading stub for /users
     loading_msg = await message.answer("🔄 Загрузка списка пользователей...")
@@ -402,7 +402,7 @@ async def _send_user_check_card(message: Message, raw_query: str):
     await message.answer(response, parse_mode="HTML")
 
 
-@router.message(Command("check", ignore_case=True))
+@router.message(Command("check", ignore_case=True), F.chat.type == "private")
 async def cmd_check(message: Message, state: FSMContext = None):
     args = (message.text or "").split()
     if len(args) < 2:
@@ -433,7 +433,7 @@ async def process_check_username_input(message: Message, state: FSMContext):
     await state.clear()
     await _send_user_check_card(message, raw.split()[0])
 
-@router.message(Command("add", ignore_case=True))
+@router.message(Command("add", ignore_case=True), F.chat.type == "private")
 async def cmd_add(message: Message, bot: Bot, state: FSMContext = None):
     """Команда /add работает как полный синоним /send со счёта «Игровая казна»."""
     args = (message.text or "").split()
@@ -447,14 +447,14 @@ async def cmd_add(message: Message, bot: Bot, state: FSMContext = None):
     user, amount, comment = parsed
     await _change_balance(bot, message.from_user, user, amount, comment, 'manual_add')
 
-@router.message(Command("rem", ignore_case=True))
+@router.message(Command("rem", ignore_case=True), F.chat.type == "private")
 async def cmd_rem(message: Message, bot: Bot):
     parsed = await _parse_user_amount_comment(message)
     if not parsed: return
     user, amount, comment = parsed
     await _change_balance(bot, message.from_user, user, -amount, comment, 'manual_rem')
 
-@router.message(Command("pay_from_fund", "fund", "fund_pay", ignore_case=True))
+@router.message(Command("pay_from_fund", "fund", "fund_pay", ignore_case=True), F.chat.type == "private")
 async def cmd_fund_pay(message: Message, bot: Bot):
     """Перевод средств участнику напрямую из Фонда сообщества (id = 0)."""
     parsed = await _parse_user_amount_comment(message)
@@ -544,11 +544,11 @@ async def _toggle_admin(message: Message, make_admin: bool):
     action = "назначен" if make_admin else "сняты права"
     await message.answer(LEXICON_RU["msg_admin_status_changed"].format(username=username, action=action))
 
-@router.message(Command("make_admin", ignore_case=True))
+@router.message(Command("make_admin", ignore_case=True), F.chat.type == "private")
 async def cmd_make_admin(message: Message):
     await _toggle_admin(message, make_admin=True)
 
-@router.message(Command("remove_admin", ignore_case=True))
+@router.message(Command("remove_admin", ignore_case=True), F.chat.type == "private")
 async def cmd_remove_admin(message: Message):
     await _toggle_admin(message, make_admin=False)
 
@@ -606,7 +606,7 @@ async def _build_topics_settings_view(extra_note: str = "") -> tuple[str, Inline
     )
     return text, kb
 
-@router.message(Command("settings", ignore_case=True), StateFilter("*"))
+@router.message(Command("settings", ignore_case=True), F.chat.type == "private", StateFilter("*"))
 async def cmd_settings(message: Message, state: FSMContext = None):
     if state is not None:
         await state.clear()
@@ -1214,7 +1214,7 @@ async def process_list_subscribers(callback: CallbackQuery, callback_data: Activ
     await callback.answer(LEXICON_RU["msg_admin_subscribers_found"].format(count=len(subscribers)))
 
 
-@router.message(Command("cancel_broadcast", ignore_case=True))
+@router.message(Command("cancel_broadcast", ignore_case=True), F.chat.type == "private")
 async def cmd_cancel_broadcast(message: Message, scheduler: AsyncIOScheduler = None):
     """Отменяет запланированную рассылку по ID задачи в PostgreSQL или APScheduler."""
     parts = message.text.split(maxsplit=1)
@@ -1270,7 +1270,7 @@ async def cmd_get_thread_id(message: Message):
         await message.reply(LEXICON_RU["msg_no_thread_id"])
 
 
-@router.message(Command("list_tag_rules", ignore_case=True))
+@router.message(Command("list_tag_rules", ignore_case=True), F.chat.type == "private")
 async def cmd_list_tag_rules(target: Message | CallbackQuery, override_del_min: int | None = None):
     """Показывает все правила начисления по хэштегам и настройку автоудаления ответа в группе."""
     rules = await db.get_all_tag_rules()
@@ -1621,7 +1621,7 @@ async def process_del_tag_rule(callback: CallbackQuery):
     await cmd_list_tag_rules(callback)
 
 
-@router.message(Command("add_tag_rule", ignore_case=True))
+@router.message(Command("add_tag_rule", ignore_case=True), F.chat.type == "private")
 async def cmd_add_tag_rule_start(message: Message, state: FSMContext):
     """Запускает FSM создания правила."""
     await state.set_state(TagRuleCreationStates.waiting_for_hashtag)
@@ -2014,7 +2014,7 @@ async def cmd_set_digest_thread(message: Message):
         logger.debug(f"Could not auto-update admin topics message in DM: {e}")
 
 
-@router.message(Command("post_digest", ignore_case=True))
+@router.message(Command("post_digest", ignore_case=True), F.chat.type == "private")
 async def cmd_post_digest(message: Message):
     """Публикует и закрепляет еженедельную афишу событий в группе немедленно."""
     from app.services.events_digest import publish_weekly_events_digest
@@ -2034,7 +2034,7 @@ async def cmd_post_digest(message: Message):
         await message.answer(f"❌ Не удалось опубликовать афишу: {res.get('reason')}")
 
 
-@router.message(Command("status", ignore_case=True))
+@router.message(Command("status", ignore_case=True), F.chat.type == "private")
 async def cmd_status(message: Message, bot: Bot, scheduler: AsyncIOScheduler = None):
     """Выводит состояние всех систем и сервисов бота."""
     from app.handlers.user_commands import ensure_role_bottom_keyboard

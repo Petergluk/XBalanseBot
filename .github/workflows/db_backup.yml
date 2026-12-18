@@ -2,62 +2,186 @@ name: Database Daily Backup
 
 on:
   schedule:
-    - cron: '0 1 * * *' # Каждый день в 01:00 UTC (04:00 по Московскому времени)
+    - cron: '0 1 * * *' # Каждый день в 01:00 UTC (04:00 MSK)
   workflow_dispatch:     # Позволяет запустить бэкап вручную в интерфейсе GitHub
 
 jobs:
   backup:
     runs-on: ubuntu-latest
+    # actions/checkout намеренно не используется: бэкапу не нужны файлы репозитория,
+    # это также убирает предупреждение о Node.js 20 и ускоряет запуск.
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install PostgreSQL client
+      - name: Install PostgreSQL client & tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ca-certificates curl gnupg postgresql-client python3
 
       - name: Create Database Dump
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          if [ -z "$DATABASE_URL" ]; then
-            echo "❌ Error: DATABASE_URL secret is not set!"
+          set -euo pipefail
+
+          # Очищаем случайные пробелы/переносы строк/кавычки из секрета
+          CLEAN_URL="$(printf '%s' "$DATABASE_URL" | tr -d '\r\n' | sed -E "s/^[[:space:]'\"]+//; s/[[:space:]'\"]+$//")"
+
+          if [ -z "$CLEAN_URL" ]; then
+            echo "❌ Error: DATABASE_URL secret is empty or not set in GitHub Actions Secrets!"
+            echo "   Проверьте: Settings -> Secrets and variables -> Actions -> DATABASE_URL"
             exit 1
           fi
-          
-          # Создаем имя файла с текущей датой
-          FILENAME="xbalansebot_db_$(date +'%Y-%m-%d_%H-%M-%S').sql"
-          echo "FILENAME=$FILENAME" >> $GITHUB_ENV
-          
-          echo "[+] Dumping database..."
-          pg_dump "$DATABASE_URL" > "$FILENAME"
-          
+
+          # Нормализуем схему (postgres:// или postgresql+psycopg:// -> postgresql://)
+          CLEAN_URL="$(printf '%s' "$CLEAN_URL" | sed -E 's|^postgres(ql)?(\+[a-z0-9_]+)?://|postgresql://|')"
+
+          # Безопасная диагностика URL без вывода пароля в логи
+          DIAG_OUTPUT="$(CLEAN_URL="$CLEAN_URL" python3 - <<'PY'
+          import os, sys
+          from urllib.parse import urlsplit, parse_qs
+
+          url = os.environ["CLEAN_URL"]
+          parts = urlsplit(url)
+          if parts.scheme not in ("postgresql", "postgres"):
+              print(f"::error::Неожиданная схема в DATABASE_URL: {parts.scheme!r} (ожидается postgresql://)", file=sys.stderr)
+              sys.exit(2)
+
+          host = parts.hostname or ""
+          port = parts.port or 5432
+          db = (parts.path or "").lstrip("/") or "(empty)"
+          user = parts.username or "(empty)"
+          qs = parse_qs(parts.query)
+          sslmode = qs.get("sslmode", ["(not set)"])[0]
+
+          # Маскируем username, оставляя только префикс до точки (например postgres.***)
+          masked_user = user.split(".")[0] + ".***" if "." in user else (user[:3] + "***" if len(user) > 3 else "***")
+          print(f"[i] Target DB: host={host} port={port} db={db} user={masked_user} sslmode={sslmode}")
+
+          if not host:
+              print("::error::Не удалось определить host из DATABASE_URL. Проверьте спецсимволы в пароле (закодируйте через URL-encoding).", file=sys.stderr)
+              sys.exit(2)
+
+          if host.startswith("db.") and host.endswith(".supabase.co"):
+              print("::warning::Используется прямой хост Supabase (часто только IPv6). На раннерах GitHub Actions (IPv4) это даёт 'Network is unreachable'. Используйте Session Pooler (*pooler.supabase.com:5432).")
+
+          if "pooler.supabase.com" in host and port == 6543:
+              print("::warning::Используется Transaction Pooler (порт 6543). pg_dump с ним часто падает. Переключите порт/строку на Session Pooler (порт 5432).")
+
+          if sslmode == "(not set)" and "supabase" in host:
+              print("NEEDS_SSLMODE=1")
+          PY
+          )"
+          echo "$DIAG_OUTPUT"
+
+          if printf '%s\n' "$DIAG_OUTPUT" | grep -q "^NEEDS_SSLMODE=1$"; then
+            export PGSSLMODE=require
+            echo "[i] sslmode не задан в URL — включаем PGSSLMODE=require"
+          fi
+          export PGCONNECT_TIMEOUT=15
+
+          mask_creds() {
+            sed -E 's#://[^/@[:space:]]+@#://***:***@#g'
+          }
+
+          echo "[+] Checking server connectivity and PostgreSQL version..."
+          ERR_FILE="$(mktemp)"
+          trap 'rm -f "$ERR_FILE"' EXIT
+
+          if ! SERVER_VERSION_NUM="$(psql "$CLEAN_URL" -Atc "SHOW server_version_num;" 2>"$ERR_FILE")"; then
+            echo "❌ Error: Не удалось подключиться к PostgreSQL через psql."
+            mask_creds < "$ERR_FILE" || true
+            echo ""
+            echo "Типичные причины на Supabase + GitHub Actions:"
+            echo "  1. Прямой адрес db.<ref>.supabase.co работает по IPv6, а GitHub Actions использует IPv4."
+            echo "     Возьмите строку Session Pooler (*pooler.supabase.com:5432) в Supabase -> Connect."
+            echo "  2. Неверный пароль или спецсимволы в пароле (@, #, %, :, /), не закодированные через URL-encoding."
+            echo "  3. Используется Transaction Pooler (порт 6543) вместо Session Pooler (порт 5432)."
+            echo "  4. Проект Supabase приостановлен (paused) или сменился пароль БД."
+            exit 1
+          fi
+
+          SERVER_VERSION_NUM="$(printf '%s' "$SERVER_VERSION_NUM" | tr -d '[:space:]')"
+          SERVER_MAJOR="$((SERVER_VERSION_NUM / 10000))"
+          PG_DUMP_BIN="$(command -v pg_dump)"
+          CLIENT_VERSION="$("$PG_DUMP_BIN" --version)"
+          CLIENT_MAJOR="$(printf '%s' "$CLIENT_VERSION" | grep -oE '[0-9]+' | head -n1)"
+
+          echo "[i] Server PostgreSQL major version: $SERVER_MAJOR (version_num=$SERVER_VERSION_NUM)"
+          echo "[i] Default pg_dump: $CLIENT_VERSION (major=$CLIENT_MAJOR)"
+
+          if [ "$CLIENT_MAJOR" -lt "$SERVER_MAJOR" ]; then
+            echo "[+] Версия pg_dump ($CLIENT_MAJOR) старше сервера ($SERVER_MAJOR). Устанавливаем postgresql-client-$SERVER_MAJOR из PGDG..."
+            sudo install -d /usr/share/postgresql-common/pgdg
+            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor --yes -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "postgresql-client-${SERVER_MAJOR}"
+            PG_DUMP_BIN="/usr/lib/postgresql/${SERVER_MAJOR}/bin/pg_dump"
+            echo "[i] Using matched pg_dump: $("$PG_DUMP_BIN" --version)"
+          fi
+
+          FILENAME="xbalansebot_db_$(TZ=Europe/Moscow date +'%Y-%m-%d_%H-%M-%S').sql"
+          echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
+
+          echo "[+] Dumping database to $FILENAME..."
+          if ! "$PG_DUMP_BIN" "$CLEAN_URL" > "$FILENAME" 2>"$ERR_FILE"; then
+            echo "❌ Error: pg_dump завершился с ошибкой."
+            mask_creds < "$ERR_FILE" || true
+            rm -f "$FILENAME"
+            exit 1
+          fi
+
+          if [ ! -s "$FILENAME" ]; then
+            echo "❌ Error: Созданный дамп пуст (0 байт)."
+            mask_creds < "$ERR_FILE" || true
+            rm -f "$FILENAME"
+            exit 1
+          fi
+
           echo "[+] Compressing dump..."
-          gzip "$FILENAME"
+          gzip -f "$FILENAME"
+          GZ_SIZE="$(du -h "${FILENAME}.gz" | cut -f1)"
+          echo "✅ Dump created and compressed: ${FILENAME}.gz (${GZ_SIZE})"
 
       - name: Send Backup to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
+          set -euo pipefail
+
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
             echo "❌ Error: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secrets are not set!"
             exit 1
           fi
-          
+
           FILE_PATH="${{ env.FILENAME }}.gz"
-          CAPTION="📅 *Резервная копия базы данных XBalanseBot*\n\n"
-          CAPTION+="• Дата: \`$(date +'%Y-%m-%d %H:%M:%S') MSK\`\n"
-          CAPTION+="• Файл: \`$FILE_PATH\`\n"
-          CAPTION+="• Размер: \`$(du -h "$FILE_PATH" | cut -f1)\`"
-          
+          if [ ! -s "$FILE_PATH" ]; then
+            echo "❌ Error: Archive $FILE_PATH not found or empty!"
+            exit 1
+          fi
+
+          DATE_MSK="$(TZ=Europe/Moscow date +'%Y-%m-%d %H:%M:%S')"
+          FILE_SIZE="$(du -h "$FILE_PATH" | cut -f1)"
+
+          CAPTION="$(printf '📅 <b>Резервная копия базы данных XBalanseBot</b>\n\n• Дата: <code>%s MSK</code>\n• Файл: <code>%s</code>\n• Размер: <code>%s</code>' "$DATE_MSK" "$FILE_PATH" "$FILE_SIZE")"
+
           echo "[+] Sending file to Telegram..."
-          curl -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-            -F chat_id="${TELEGRAM_CHAT_ID}" \
-            -F document=@"$FILE_PATH" \
-            -F caption="$CAPTION" \
-            -F parse_mode="MarkdownV2"
-            
+          RESP_FILE="$(mktemp)"
+          trap 'rm -f "$RESP_FILE"' EXIT
+
+          HTTP_CODE="$(curl -sS -o "$RESP_FILE" -w '%{http_code}' -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            -F "chat_id=${TELEGRAM_CHAT_ID}" \
+            -F "document=@${FILE_PATH}" \
+            -F "caption=${CAPTION}" \
+            -F "parse_mode=HTML")"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "❌ Error: Telegram API returned HTTP $HTTP_CODE"
+            cat "$RESP_FILE" || true
+            exit 1
+          fi
+
           echo "✅ Backup successfully sent to Telegram!"

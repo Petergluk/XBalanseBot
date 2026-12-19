@@ -44,7 +44,7 @@ if sys.platform == "win32":
 
 from app.config import BOT_TOKEN, SUPER_ADMIN_ID, DEV_MODE, LOG_LEVEL, REDIS_HOST, REDIS_URL, WEBHOOK_SECRET_TOKEN
 from app.database import db
-from app.handlers import common, user_commands, admin_commands, activity_handlers, event_handlers, tag_reward_handler, offer_handlers
+from app.handlers import common, user_commands, admin_commands, activity_handlers, event_handlers, tag_reward_handler, offer_handlers, poll_handlers
 from app.services import scheduler_jobs
 from app.services.webhook_handler import run_webhook_server
 from app import callbacks # Импорт нового модуля callbacks
@@ -144,7 +144,7 @@ async def private_chat_restriction_middleware(handler, event, data: dict):
                     "/list_tag_rules", "/add_tag_rule", "/create_act", "/create_event",
                     "/gide", "/гид", "/test", "/activity", "/activities", "/afisha", "/event", "/start",
                     "/join", "/link", "/offer", "/create_offer", "/reset", "/rebalance",
-                    "/pay_from_fund", "/fund", "/fund_pay", "/cancel_broadcast", "/status", "/post_digest", "/cancel"
+                    "/pay_from_fund", "/fund", "/fund_pay", "/cancel_broadcast", "/status", "/post_digest", "/cancel", "/poll", "/polls", "/vote"
                 }
 
                 if command in private_commands:
@@ -183,7 +183,7 @@ async def private_chat_restriction_middleware(handler, event, data: dict):
     elif is_callback:
         if event.message and event.message.chat and event.message.chat.type in ('group', 'supergroup'):
             data_str = event.data or ""
-            blocked_prefixes = ("gen:", "act:", "act_edit:", "evt:", "evt_edit:", "evt_create:", "eso:", "set:", "tx:", "del:")
+            blocked_prefixes = ("gen:", "act:", "act_edit:", "evt:", "evt_edit:", "evt_create:", "eso:", "set:", "tx:", "del:", "mj:")
             if data_str.startswith(blocked_prefixes):
                 await event.answer(
                     "❌ Это действие доступно только в личных сообщениях с ботом.",
@@ -257,6 +257,7 @@ async def setup_bot_commands(bot: Bot):
     # Компактное меню администраторов (только команды без дублей кнопок /menu -> Справка -> Гид)
     admin_commands = [
         BotCommand(command="menu", description="🤖 Главное меню"),
+        BotCommand(command="polls", description="🗳 Голосования (Majority Judgment)"),
         BotCommand(command="invite", description="🎟 Создать приглашение (инвайт)"),
         BotCommand(command="check", description="🔍 Проверить участника"),
         BotCommand(command="remind", description="🔔 Настройка напоминаний"),
@@ -339,6 +340,7 @@ async def main():
     dp.include_router(admin_commands.router)
     dp.include_router(user_commands.router)
     dp.include_router(offer_handlers.router)
+    dp.include_router(poll_handlers.router)
     dp.include_router(activity_handlers.router)
     dp.include_router(event_handlers.router)
 

@@ -128,6 +128,22 @@ async def _route_start_payload(target: Message | CallbackQuery, payload: str, us
         else:
             await target.answer(help_text, reply_markup=kb, parse_mode="HTML")
         return True
+    if payload == "polls":
+        if not user_is_admin:
+            return False
+        from app.handlers.poll_handlers import show_polls_menu
+        await show_polls_menu(target, page=0)
+        return True
+    if payload.startswith("poll_"):
+        raw_poll_id = payload.removeprefix("poll_").strip()
+        from app.handlers.poll_handlers import show_poll_card, show_polls_menu
+        if raw_poll_id.isdigit():
+            await show_poll_card(target, int(raw_poll_id))
+            return True
+        if user_is_admin:
+            await show_polls_menu(target, page=0)
+            return True
+        return False
     if payload.startswith("event_"):
         raw_id = payload.removeprefix("event_").strip()
         if raw_id.isdigit():

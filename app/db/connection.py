@@ -126,6 +126,42 @@ class ConnectionManager(BaseRepository):
                     )
                 """)
 
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS mj_polls (
+                        id SERIAL PRIMARY KEY,
+                        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        title TEXT NOT NULL,
+                        description TEXT DEFAULT NULL,
+                        is_anonymous BOOLEAN NOT NULL DEFAULT TRUE,
+                        status VARCHAR(16) NOT NULL DEFAULT 'active',
+                        group_chat_id BIGINT DEFAULT NULL,
+                        group_thread_id BIGINT DEFAULT NULL,
+                        group_message_id BIGINT DEFAULT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        closed_at TIMESTAMPTZ DEFAULT NULL
+                    )
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS mj_poll_options (
+                        id SERIAL PRIMARY KEY,
+                        poll_id INTEGER NOT NULL REFERENCES mj_polls(id) ON DELETE CASCADE,
+                        label TEXT NOT NULL,
+                        position INTEGER NOT NULL DEFAULT 0
+                    )
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS mj_poll_votes (
+                        poll_id INTEGER NOT NULL REFERENCES mj_polls(id) ON DELETE CASCADE,
+                        option_id INTEGER NOT NULL REFERENCES mj_poll_options(id) ON DELETE CASCADE,
+                        voter_telegram_id BIGINT NOT NULL,
+                        grade SMALLINT NOT NULL CHECK (grade BETWEEN 1 AND 5),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (poll_id, option_id, voter_telegram_id)
+                    )
+                """)
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_options_poll_pos ON mj_poll_options (poll_id, position)")
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_votes_poll_voter ON mj_poll_votes (poll_id, voter_telegram_id)")
+
                 # Безопасность Supabase: включаем RLS на всех таблицах public (в т.ч. созданных выше)
                 # и отзываем публичные права PostgREST (anon / authenticated), не затрагивая роль бота (postgres).
                 await cur.execute("""

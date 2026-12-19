@@ -1,0 +1,228 @@
+# app/db/polls.py
+"""Независимый репозиторий для голосований по методу Majority Judgment."""
+import logging
+from typing import Any, Dict, List, Optional, Sequence
+from psycopg.rows import dict_row
+from app.db.base import BaseRepository
+
+logger = logging.getLogger(__name__)
+
+
+class PollRepository(BaseRepository):
+    """CRUD и голоса для таблиц mj_polls, mj_poll_options, mj_poll_votes."""
+
+    async def create_mj_poll(
+        self,
+        creator_user_id: int,
+        title: str,
+        options: Sequence[str],
+        description: Optional[str] = None,
+        is_anonymous: bool = True,
+    ) -> int:
+        clean_title = (title or "").strip()
+        clean_desc = (description or "").strip() or None
+        clean_options = [o.strip() for o in options if o and o.strip()]
+        if not clean_title:
+            raise ValueError("empty_title")
+        if len(clean_options) < 2:
+            raise ValueError("not_enough_options")
+
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        INSERT INTO mj_polls (creator_id, title, description, is_anonymous, status)
+                        VALUES (%s, %s, %s, %s, 'active')
+                        RETURNING id
+                        """,
+                        (creator_user_id, clean_title, clean_desc, bool(is_anonymous)),
+                    )
+                    poll_id = (await cur.fetchone())[0]
+                    for pos, label in enumerate(clean_options):
+                        await cur.execute(
+                            """
+                            INSERT INTO mj_poll_options (poll_id, label, position)
+                            VALUES (%s, %s, %s)
+                            """,
+                            (poll_id, label, pos),
+                        )
+                    return int(poll_id)
+
+    async def get_mj_poll(self, poll_id: int) -> Optional[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT p.*, u.telegram_id AS creator_telegram_id, u.username AS creator_username
+                    FROM mj_polls p
+                    JOIN users u ON u.id = p.creator_id
+                    WHERE p.id = %s
+                    """,
+                    (poll_id,),
+                )
+                return await cur.fetchone()
+
+    async def get_mj_poll_options(self, poll_id: int) -> List[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT id, poll_id, label, position
+                    FROM mj_poll_options
+                    WHERE poll_id = %s
+                    ORDER BY position ASC, id ASC
+                    """,
+                    (poll_id,),
+                )
+                return await cur.fetchall()
+
+    async def list_mj_polls(self, limit: int = 20) -> List[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT
+                        p.*,
+                        u.telegram_id AS creator_telegram_id,
+                        u.username AS creator_username,
+                        (SELECT COUNT(DISTINCT v.voter_telegram_id) FROM mj_poll_votes v WHERE v.poll_id = p.id) AS voters_count,
+                        (SELECT COUNT(*) FROM mj_poll_options o WHERE o.poll_id = p.id) AS options_count
+                    FROM mj_polls p
+                    JOIN users u ON u.id = p.creator_id
+                    ORDER BY
+                        CASE WHEN p.status = 'active' THEN 0 ELSE 1 END,
+                        p.created_at DESC,
+                        p.id DESC
+                    LIMIT %s
+                    """,
+                    (int(limit),),
+                )
+                return await cur.fetchall()
+
+    async def upsert_mj_vote(
+        self,
+        poll_id: int,
+        option_id: int,
+        voter_telegram_id: int,
+        grade: int,
+    ) -> bool:
+        """Сохраняет или обновляет оценку пользователя (1..5), только если опрос активен."""
+        if not (1 <= int(grade) <= 5):
+            raise ValueError("invalid_grade")
+
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO mj_poll_votes (poll_id, option_id, voter_telegram_id, grade, updated_at)
+                    SELECT p.id, o.id, %s, %s, NOW()
+                    FROM mj_polls p
+                    JOIN mj_poll_options o ON o.poll_id = p.id
+                    WHERE p.id = %s AND o.id = %s AND p.status = 'active'
+                    ON CONFLICT (poll_id, option_id, voter_telegram_id)
+                    DO UPDATE SET grade = EXCLUDED.grade, updated_at = NOW()
+                    """,
+                    (int(voter_telegram_id), int(grade), int(poll_id), int(option_id)),
+                )
+                return cur.rowcount > 0
+
+    async def get_mj_user_votes(self, poll_id: int, voter_telegram_id: int) -> Dict[int, int]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT option_id, grade
+                    FROM mj_poll_votes
+                    WHERE poll_id = %s AND voter_telegram_id = %s
+                    """,
+                    (int(poll_id), int(voter_telegram_id)),
+                )
+                rows = await cur.fetchall()
+                return {int(opt_id): int(grade) for opt_id, grade in rows}
+
+    async def get_mj_votes_grouped(self, poll_id: int) -> Dict[str, Any]:
+        """Возвращает {votes_by_option: {opt_id: [grade, ...]}, total_voters: int}."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT option_id, grade, voter_telegram_id
+                    FROM mj_poll_votes
+                    WHERE poll_id = %s
+                    """,
+                    (int(poll_id),),
+                )
+                rows = await cur.fetchall()
+        votes_by_option: Dict[int, List[int]] = {}
+        voters = set()
+        for opt_id, grade, voter_tg_id in rows:
+            votes_by_option.setdefault(int(opt_id), []).append(int(grade))
+            voters.add(int(voter_tg_id))
+        return {"votes_by_option": votes_by_option, "total_voters": len(voters)}
+
+    async def get_mj_voters_count(self, poll_id: int) -> int:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_votes WHERE poll_id = %s",
+                    (int(poll_id),),
+                )
+                row = await cur.fetchone()
+                return int(row[0] or 0)
+
+    async def get_mj_open_ballots(self, poll_id: int) -> List[Dict[str, Any]]:
+        """Для открытых (неанонимных) опросов возвращает оценки по участникам."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT
+                        v.voter_telegram_id,
+                        u.username,
+                        v.option_id,
+                        v.grade
+                    FROM mj_poll_votes v
+                    LEFT JOIN users u ON u.telegram_id = v.voter_telegram_id
+                    WHERE v.poll_id = %s
+                    ORDER BY v.voter_telegram_id ASC, v.option_id ASC
+                    """,
+                    (int(poll_id),),
+                )
+                return await cur.fetchall()
+
+    async def update_mj_poll_message(
+        self,
+        poll_id: int,
+        group_chat_id: int,
+        group_message_id: int,
+        group_thread_id: Optional[int] = None,
+    ) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                UPDATE mj_polls
+                SET group_chat_id = %s, group_message_id = %s, group_thread_id = %s
+                WHERE id = %s
+                """,
+                (int(group_chat_id), int(group_message_id), group_thread_id, int(poll_id)),
+            )
+
+    async def close_mj_poll(self, poll_id: int) -> bool:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    UPDATE mj_polls
+                    SET status = 'closed', closed_at = NOW()
+                    WHERE id = %s AND status = 'active'
+                    """,
+                    (int(poll_id),),
+                )
+                return cur.rowcount > 0
+
+    async def delete_mj_poll(self, poll_id: int) -> bool:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("DELETE FROM mj_polls WHERE id = %s", (int(poll_id),))
+                return cur.rowcount > 0

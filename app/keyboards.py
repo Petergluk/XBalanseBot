@@ -42,6 +42,7 @@ def get_main_menu_keyboard(
     is_member: bool = False,
     invite_link: str | None = None,
     group_url: str | None = None,
+    is_admin_user: bool = False,
 ) -> InlineKeyboardMarkup:
     """Создает клавиатуру главного меню (сетка 3x2 + кнопка перехода в группу внизу)."""
     builder = InlineKeyboardBuilder()
@@ -57,6 +58,10 @@ def get_main_menu_keyboard(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_balance"], callback_data=GeneralAction(action="menu_balance_history").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack()),
     )
+    if is_admin_user:
+        builder.row(
+            InlineKeyboardButton(text="🗳 Голосования (Judgment)", callback_data=GeneralAction(action="menu_polls").pack()),
+        )
     if is_member:
         if group_url:
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], url=group_url))

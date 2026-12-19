@@ -1,0 +1,935 @@
+# app/handlers/poll_handlers.py
+"""Независимый модуль голосований по методу Majority Judgment («голосование большинством»).
+
+Вся работа (создание, 1-тап голосование, просмотр итогов, закрытие) проходит в ЛС с ботом.
+В группу публикуется аккуратная карточка с deep-link кнопкой «🗳 Проголосовать»,
+которая ведёт в личку на нужный опрос (1 человек = 1 персональный бюллетень).
+"""
+import logging
+from html import escape
+from typing import Dict, List, Optional, Sequence
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from app.callbacks import GeneralAction, PollAction
+from app.config import MAIN_GROUP_ID
+from app.database import db
+from app.services.majority_judgment import (
+    GRADES_META,
+    ORDERED_GRADES,
+    compute_majority_judgment,
+    format_results_html,
+    grade_emoji,
+    grade_label,
+)
+from app.states import PollCreationStates
+from app.utils import ensure_user_exists, is_admin
+
+router = Router()
+logger = logging.getLogger(__name__)
+
+MIN_OPTIONS = 2
+MAX_OPTIONS = 20
+MAX_TITLE_LEN = 180
+MAX_DESC_LEN = 500
+MAX_OPTION_LEN = 120
+POLLS_PAGE_SIZE = 8
+
+
+# ---------------------------------------------------------------------------
+# Вспомогательные функции
+# ---------------------------------------------------------------------------
+
+ADMIN_ONLY_MSG = "⛔️ Управление голосованиями доступно только администраторам. Чтобы проголосовать, нажмите кнопку под опросом в группе."
+
+
+async def _can_manage_poll(user_tg_id: int, poll: Dict) -> bool:
+    return await is_admin(user_tg_id)
+
+
+async def _poll_deep_link(bot: Bot, poll_id: int) -> str:
+    me = await bot.get_me()
+    return f"https://t.me/{me.username}?start=poll_{int(poll_id)}"
+
+
+async def _safe_edit_or_send(target: Message | CallbackQuery, text: str, reply_markup: InlineKeyboardMarkup | None = None):
+    if isinstance(target, CallbackQuery) and target.message:
+        try:
+            await target.message.edit_text(
+                text,
+                reply_markup=reply_markup,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            return target.message
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                return target.message
+            logger.debug(f"Could not edit poll message, sending new: {e}")
+        return await target.message.answer(
+            text,
+            reply_markup=reply_markup,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    msg = target if isinstance(target, Message) else target.message
+    return await msg.answer(
+        text,
+        reply_markup=reply_markup,
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+
+
+def _format_group_card_html(
+    poll: Dict,
+    options: Sequence[Dict],
+    voters_count: int,
+    bot_username: str,
+) -> str:
+    anon_label = "анонимное" if poll.get("is_anonymous", True) else "открытое"
+    lines = [
+        "🗳 <b>Голосование (Majority Judgment)</b>",
+        f"<b>{escape(poll['title'])}</b>",
+    ]
+    if poll.get("description"):
+        lines.append(f"<i>{escape(poll['description'])}</i>")
+    lines.append("")
+    lines.append(f"Вариантов: <b>{len(options)}</b> · {anon_label} · Проголосовало: <b>{voters_count}</b> чел.")
+    lines.append("")
+    for idx, opt in enumerate(options, start=1):
+        lines.append(f"{idx}. {escape(opt['label'])}")
+    lines.append("")
+    lines.append("<i>Оцените каждый вариант от 1 (Плохо) до 5 (Отлично). Побеждает лучшая медиана.</i>")
+    return "\n".join(lines)
+
+
+def _group_vote_keyboard(bot_username: str, poll_id: int) -> InlineKeyboardMarkup:
+    url = f"https://t.me/{bot_username}?start=poll_{int(poll_id)}"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🗳 Проголосовать", url=url)]]
+    )
+
+
+async def _refresh_group_card(bot: Bot, poll_id: int) -> None:
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not poll.get("group_chat_id") or not poll.get("group_message_id"):
+        return
+    if poll.get("status") != "active":
+        return
+    try:
+        options = await db.get_mj_poll_options(poll_id)
+        voters_count = await db.get_mj_voters_count(poll_id)
+        me = await bot.get_me()
+        text = _format_group_card_html(poll, options, voters_count, me.username)
+        await bot.edit_message_text(
+            chat_id=int(poll["group_chat_id"]),
+            message_id=int(poll["group_message_id"]),
+            text=text,
+            reply_markup=_group_vote_keyboard(me.username, poll_id),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e).lower():
+            logger.debug(f"Could not refresh group poll card {poll_id}: {e}")
+    except Exception as e:
+        logger.debug(f"Unexpected error refreshing group poll card {poll_id}: {e}")
+
+
+async def _publish_poll_to_group(bot: Bot, poll_id: int) -> Optional[Message]:
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not MAIN_GROUP_ID:
+        return None
+    options = await db.get_mj_poll_options(poll_id)
+    voters_count = await db.get_mj_voters_count(poll_id)
+    me = await bot.get_me()
+    text = _format_group_card_html(poll, options, voters_count, me.username)
+    sent = await bot.send_message(
+        chat_id=int(MAIN_GROUP_ID),
+        text=text,
+        reply_markup=_group_vote_keyboard(me.username, poll_id),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+    await db.update_mj_poll_message(poll_id, sent.chat.id, sent.message_id, None)
+    return sent
+
+
+def _parse_options_text(raw: str) -> List[str]:
+    result: List[str] = []
+    seen = set()
+    for line in (raw or "").splitlines():
+        cleaned = line.strip()
+        # Убираем типичную нумерацию вроде "1. Вариант" или "- Вариант"
+        if len(cleaned) > 2 and cleaned[0] in "-•*" and cleaned[1] == " ":
+            cleaned = cleaned[2:].strip()
+        elif len(cleaned) > 3 and cleaned[0].isdigit():
+            pos = 0
+            while pos < len(cleaned) and cleaned[pos].isdigit():
+                pos += 1
+            if pos < len(cleaned) and cleaned[pos] in ".)" and (pos + 1 < len(cleaned) and cleaned[pos + 1] == " "):
+                cleaned = cleaned[pos + 2:].strip()
+        if not cleaned:
+            continue
+        if len(cleaned) > MAX_OPTION_LEN:
+            cleaned = cleaned[:MAX_OPTION_LEN].rstrip()
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(cleaned)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Экраны
+# ---------------------------------------------------------------------------
+
+async def show_polls_menu(target: Message | CallbackQuery, page: int = 0) -> None:
+    """Список активных и недавних закрытых голосований."""
+    polls = await db.list_mj_polls(limit=40)
+    total = len(polls)
+    max_page = max(0, (total - 1) // POLLS_PAGE_SIZE) if total else 0
+    page = max(0, min(page, max_page))
+    chunk = polls[page * POLLS_PAGE_SIZE:(page + 1) * POLLS_PAGE_SIZE]
+
+    lines = [
+        "🗳 <b>Голосования (Majority Judgment)</b>",
+        "",
+        "Оценивайте каждый вариант от 1 до 5 — побеждает вариант с лучшей <b>медианой</b> оценок (а не средним).",
+    ]
+    rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text="➕ Создать голосование", callback_data=PollAction(action="new").pack())]
+    ]
+
+    if not chunk:
+        lines.append("")
+        lines.append("<i>Пока нет ни одного голосования. Создайте первое!</i>")
+    else:
+        lines.append("")
+        for p in chunk:
+            st = "🟢" if p["status"] == "active" else "🏁"
+            title_short = p["title"] if len(p["title"]) <= 38 else p["title"][:35] + "…"
+            voters = int(p.get("voters_count") or 0)
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"{st} {title_short} ({voters})",
+                    callback_data=PollAction(action="view", poll_id=int(p["id"])).pack(),
+                )
+            ])
+
+    if max_page > 0:
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="⬅️", callback_data=PollAction(action="list", page=page - 1).pack()))
+        nav.append(InlineKeyboardButton(text=f"{page + 1}/{max_page + 1}", callback_data=PollAction(action="list", page=page).pack()))
+        if page < max_page:
+            nav.append(InlineKeyboardButton(text="➡️", callback_data=PollAction(action="list", page=page + 1).pack()))
+        rows.append(nav)
+
+    rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data=GeneralAction(action="main_menu").pack())])
+
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def show_poll_card(target: Message | CallbackQuery, poll_id: int) -> None:
+    """Карточка конкретного голосования в ЛС."""
+    user_tg_id = target.from_user.id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll:
+        btn = (
+            InlineKeyboardButton(text="🗳 К списку голосований", callback_data=PollAction(action="list").pack())
+            if await is_admin(user_tg_id)
+            else InlineKeyboardButton(text="🏠 Главное меню", callback_data=GeneralAction(action="main_menu").pack())
+        )
+        await _safe_edit_or_send(
+            target,
+            "❌ Голосование не найдено или было удалено.",
+            InlineKeyboardMarkup(inline_keyboard=[[btn]]),
+        )
+        return
+
+    options = await db.get_mj_poll_options(poll_id)
+    user_votes = await db.get_mj_user_votes(poll_id, user_tg_id)
+    voters_count = await db.get_mj_voters_count(poll_id)
+    can_manage = await _can_manage_poll(user_tg_id, poll)
+    user_is_admin = await is_admin(user_tg_id)
+    is_active = poll["status"] == "active"
+    anon_label = "анонимное" if poll.get("is_anonymous", True) else "открытое"
+    deep_link = await _poll_deep_link(target.bot, poll_id)
+
+    lines = [
+        f"{'🟢' if is_active else '🏁'} <b>{escape(poll['title'])}</b>",
+    ]
+    if poll.get("description"):
+        lines.append(f"<i>{escape(poll['description'])}</i>")
+    lines.append("")
+    lines.append(
+        f"Статус: <b>{'идёт' if is_active else 'завершено'}</b> · {anon_label} · "
+        f"Проголосовало: <b>{voters_count}</b> чел."
+    )
+    if user_votes:
+        lines.append(f"Ваши оценки: <b>{len(user_votes)}</b> из <b>{len(options)}</b>")
+        lines.append("")
+        for idx, opt in enumerate(options, start=1):
+            g = user_votes.get(int(opt["id"]))
+            g_str = f"{grade_emoji(g)} {grade_label(g)} ({g})" if g else "— не оценено"
+            lines.append(f"{idx}. {escape(opt['label'])}: <b>{g_str}</b>")
+    else:
+        lines.append("")
+        for idx, opt in enumerate(options, start=1):
+            lines.append(f"{idx}. {escape(opt['label'])}")
+
+    if user_is_admin:
+        lines.append("")
+        lines.append(f"🔗 Ссылка для любого топика/чата:\n<code>{deep_link}</code>")
+
+    rows: List[List[InlineKeyboardButton]] = []
+    if is_active:
+        vote_label = "✏️ Изменить мои оценки" if len(user_votes) == len(options) and options else (
+            "▶️ Продолжить голосование" if user_votes else "🗳 Проголосовать"
+        )
+        rows.append([
+            InlineKeyboardButton(text=vote_label, callback_data=PollAction(action="vote", poll_id=poll_id).pack())
+        ])
+
+    rows.append([
+        InlineKeyboardButton(text="📊 Результаты", callback_data=PollAction(action="res", poll_id=poll_id).pack())
+    ])
+
+    if can_manage:
+        if user_is_admin and is_active and not poll.get("group_message_id"):
+            rows.append([
+                InlineKeyboardButton(text="📢 Опубликовать в основной чат", callback_data=PollAction(action="pub", poll_id=poll_id).pack())
+            ])
+        if is_active:
+            rows.append([
+                InlineKeyboardButton(text="🔒 Завершить и подвести итоги", callback_data=PollAction(action="cls_ask", poll_id=poll_id).pack())
+            ])
+        rows.append([
+            InlineKeyboardButton(text="🗑 Удалить опрос", callback_data=PollAction(action="del_ask", poll_id=poll_id).pack())
+        ])
+
+    if user_is_admin:
+        rows.append([
+            InlineKeyboardButton(text="⬅️ К списку опросов", callback_data=PollAction(action="list").pack())
+        ])
+    else:
+        rows.append([
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data=GeneralAction(action="main_menu").pack())
+        ])
+
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def _show_vote_step(target: Message | CallbackQuery, poll_id: int, opt_idx: int) -> None:
+    user_tg_id = target.from_user.id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or poll["status"] != "active":
+        await show_poll_card(target, poll_id)
+        return
+
+    options = await db.get_mj_poll_options(poll_id)
+    if not options:
+        await show_poll_card(target, poll_id)
+        return
+
+    opt_idx = max(0, min(opt_idx, len(options) - 1))
+    opt = options[opt_idx]
+    opt_id = int(opt["id"])
+    user_votes = await db.get_mj_user_votes(poll_id, user_tg_id)
+    current_grade = user_votes.get(opt_id)
+
+    progress_dots = " ".join(
+        "🟢" if int(o["id"]) in user_votes else ("🔵" if i == opt_idx else "⚪")
+        for i, o in enumerate(options)
+    )
+    lines = [
+        f"🗳 <b>{escape(poll['title'])}</b>",
+        f"Пункт <b>{opt_idx + 1}</b> из <b>{len(options)}</b>  ·  оценено {len(user_votes)}/{len(options)}",
+    ]
+    if len(options) <= 12:
+        lines.append(progress_dots)
+    lines.extend([
+        "",
+        f"<b>{escape(opt['label'])}</b>",
+        "",
+        (
+            f"Ваша текущая оценка: <b>{grade_emoji(current_grade)} {grade_label(current_grade)} ({current_grade})</b>\n"
+            if current_grade
+            else "Выберите оценку от 1 до 5:"
+        ),
+    ])
+
+    rows: List[List[InlineKeyboardButton]] = []
+    for g in ORDERED_GRADES:
+        emoji, label = GRADES_META[g]
+        mark = " ✓" if current_grade == g else ""
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{emoji} {g} · {label}{mark}",
+                callback_data=PollAction(action="grade", poll_id=poll_id, option_id=opt_id, grade=g, page=opt_idx).pack(),
+            )
+        ])
+
+    nav_row: List[InlineKeyboardButton] = []
+    if opt_idx > 0:
+        nav_row.append(InlineKeyboardButton(text="⬅️ Пред.", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx - 1).pack()))
+    if opt_idx < len(options) - 1:
+        nav_row.append(InlineKeyboardButton(text="След. ➡️", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx + 1).pack()))
+    if nav_row:
+        rows.append(nav_row)
+
+    rows.append([
+        InlineKeyboardButton(text="📋 К карточке опроса", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+        InlineKeyboardButton(text="📊 Итоги", callback_data=PollAction(action="res", poll_id=poll_id).pack()),
+    ])
+
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def _show_results(target: Message | CallbackQuery, poll_id: int) -> None:
+    poll = await db.get_mj_poll(poll_id)
+    if not poll:
+        await show_polls_menu(target)
+        return
+    options = await db.get_mj_poll_options(poll_id)
+    grouped = await db.get_mj_votes_grouped(poll_id)
+    results = compute_majority_judgment(options, grouped["votes_by_option"])
+    text = format_results_html(
+        title=poll["title"],
+        results=results,
+        total_voters=grouped["total_voters"],
+        is_closed=(poll["status"] == "closed"),
+        is_anonymous=bool(poll.get("is_anonymous", True)),
+        description=poll.get("description"),
+    )
+
+    can_manage = await _can_manage_poll(target.from_user.id, poll)
+    rows: List[List[InlineKeyboardButton]] = []
+    if poll["status"] == "active":
+        rows.append([
+            InlineKeyboardButton(text="🔄 Обновить", callback_data=PollAction(action="res", poll_id=poll_id).pack()),
+            InlineKeyboardButton(text="🗳 Голосовать", callback_data=PollAction(action="vote", poll_id=poll_id).pack()),
+        ])
+    if can_manage and not poll.get("is_anonymous", True) and grouped["total_voters"] > 0:
+        rows.append([
+            InlineKeyboardButton(text="👥 Кто как проголосовал", callback_data=PollAction(action="voters", poll_id=poll_id).pack())
+        ])
+    if await is_admin(target.from_user.id):
+        rows.append([
+            InlineKeyboardButton(text="⬅️ К опросу", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+            InlineKeyboardButton(text="🗳 Все опросы", callback_data=PollAction(action="list").pack()),
+        ])
+    else:
+        rows.append([
+            InlineKeyboardButton(text="⬅️ К опросу", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+            InlineKeyboardButton(text="🏠 В меню", callback_data=GeneralAction(action="main_menu").pack()),
+        ])
+    await _safe_edit_or_send(target, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+# ---------------------------------------------------------------------------
+# Команды и обработчики колбэков
+# ---------------------------------------------------------------------------
+
+@router.message(Command("polls", "poll", "vote", ignore_case=True), F.chat.type == "private")
+async def cmd_polls(message: Message, state: FSMContext):
+    await state.clear()
+    await ensure_user_exists(message.from_user.id, message.from_user.username, message.from_user.is_bot)
+    if not await is_admin(message.from_user.id):
+        await message.answer(ADMIN_ONLY_MSG)
+        return
+    await show_polls_menu(message, page=0)
+
+
+@router.callback_query(GeneralAction.filter(F.action == "menu_polls"))
+async def cb_menu_polls(callback: CallbackQuery, state: FSMContext):
+    await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await show_polls_menu(callback, page=0)
+
+
+@router.callback_query(PollAction.filter(F.action == "list"))
+async def cb_poll_list(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await show_polls_menu(callback, page=callback_data.page)
+
+
+@router.callback_query(PollAction.filter(F.action == "view"))
+async def cb_poll_view(callback: CallbackQuery, callback_data: PollAction):
+    await callback.answer()
+    await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    await show_poll_card(callback, callback_data.poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "vote"))
+async def cb_poll_vote_start(callback: CallbackQuery, callback_data: PollAction):
+    await callback.answer()
+    poll_id = callback_data.poll_id
+    options = await db.get_mj_poll_options(poll_id)
+    user_votes = await db.get_mj_user_votes(poll_id, callback.from_user.id)
+    start_idx = 0
+    for i, opt in enumerate(options):
+        if int(opt["id"]) not in user_votes:
+            start_idx = i
+            break
+    await _show_vote_step(callback, poll_id, start_idx)
+
+
+@router.callback_query(PollAction.filter(F.action == "opt"))
+async def cb_poll_vote_opt(callback: CallbackQuery, callback_data: PollAction):
+    await callback.answer()
+    await _show_vote_step(callback, callback_data.poll_id, callback_data.page)
+
+
+@router.callback_query(PollAction.filter(F.action == "grade"))
+async def cb_poll_grade(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    option_id = callback_data.option_id
+    grade = callback_data.grade
+    if not (1 <= grade <= 5):
+        await callback.answer("Некорректная оценка", show_alert=True)
+        return
+
+    saved = await db.upsert_mj_vote(poll_id, option_id, callback.from_user.id, grade)
+    if not saved:
+        await callback.answer("Опрос уже завершён или удалён.", show_alert=True)
+        await show_poll_card(callback, poll_id)
+        return
+
+    options = await db.get_mj_poll_options(poll_id)
+    user_votes = await db.get_mj_user_votes(poll_id, callback.from_user.id)
+    await _refresh_group_card(callback.bot, poll_id)
+
+    # Переходим к следующему неоценённому пункту; если всё оценено — показываем сводку
+    next_ungraded: Optional[int] = None
+    cur_idx = max(0, callback_data.page)
+    for offset in range(1, len(options) + 1):
+        cand = (cur_idx + offset) % len(options)
+        if int(options[cand]["id"]) not in user_votes:
+            next_ungraded = cand
+            break
+
+    if next_ungraded is not None:
+        await callback.answer(f"{grade_emoji(grade)} Сохранено: {grade_label(grade)}")
+        await _show_vote_step(callback, poll_id, next_ungraded)
+        return
+
+    await callback.answer("✅ Все варианты оценены! Ваш голос учтён.")
+    poll = await db.get_mj_poll(poll_id)
+    lines = [
+        "✅ <b>Ваш голос учтён!</b>",
+        f"<b>{escape(poll['title'])}</b>",
+        "",
+    ]
+    for idx, opt in enumerate(options, start=1):
+        g = user_votes.get(int(opt["id"]))
+        g_str = f"{grade_emoji(g)} {grade_label(g)} ({g})" if g else "—"
+        lines.append(f"{idx}. {escape(opt['label'])}: <b>{g_str}</b>")
+    lines.append("")
+    lines.append("<i>Можете изменить любую оценку, пока голосование открыто.</i>")
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📊 Посмотреть итоги", callback_data=PollAction(action="res", poll_id=poll_id).pack())],
+            [
+                InlineKeyboardButton(text="✏️ Изменить оценки", callback_data=PollAction(action="opt", poll_id=poll_id, page=0).pack()),
+                InlineKeyboardButton(text="⬅️ К опросу", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+            ],
+        ]
+    )
+    await _safe_edit_or_send(callback, "\n".join(lines), kb)
+
+
+@router.callback_query(PollAction.filter(F.action == "res"))
+async def cb_poll_results(callback: CallbackQuery, callback_data: PollAction):
+    await callback.answer()
+    await _show_results(callback, callback_data.poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "voters"))
+async def cb_poll_voters(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll:
+        await callback.answer("Опрос не найден", show_alert=True)
+        return
+    if poll.get("is_anonymous", True) or not await _can_manage_poll(callback.from_user.id, poll):
+        await callback.answer("Недоступно для анонимного опроса.", show_alert=True)
+        return
+
+    await callback.answer()
+    options = await db.get_mj_poll_options(poll_id)
+    opt_labels = {int(o["id"]): o["label"] for o in options}
+    rows_db = await db.get_mj_open_ballots(poll_id)
+    by_user: Dict[int, Dict] = {}
+    for r in rows_db:
+        uid = int(r["voter_telegram_id"])
+        entry = by_user.setdefault(uid, {"username": r.get("username"), "grades": []})
+        entry["grades"].append((opt_labels.get(int(r["option_id"]), "?"), int(r["grade"])))
+
+    lines = [f"👥 <b>Голоса в открытом опросе</b>\n<b>{escape(poll['title'])}</b>", ""]
+    for uid, info in by_user.items():
+        name = f"@{escape(info['username'])}" if info.get("username") else f"ID {uid}"
+        g_line = ", ".join(f"{escape(lbl[:18])}: <b>{g}</b>" for lbl, g in info["grades"])
+        lines.append(f"• {name} — {g_line}")
+        if len("\n".join(lines)) > 3600:
+            lines.append("… (список обрезан из-за лимита длины)")
+            break
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⬅️ К итогам", callback_data=PollAction(action="res", poll_id=poll_id).pack())
+    ]])
+    await _safe_edit_or_send(callback, "\n".join(lines), kb)
+
+
+@router.callback_query(PollAction.filter(F.action == "pub"))
+async def cb_poll_publish(callback: CallbackQuery, callback_data: PollAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Публиковать в основной чат могут только администраторы.", show_alert=True)
+        return
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or poll["status"] != "active":
+        await callback.answer("Опрос недоступен для публикации.", show_alert=True)
+        return
+    if poll.get("group_message_id"):
+        await callback.answer("Уже опубликовано в группе.", show_alert=False)
+        return
+    try:
+        sent = await _publish_poll_to_group(callback.bot, poll_id)
+        if sent:
+            await callback.answer("✅ Опубликовано в основном чате!", show_alert=False)
+        else:
+            await callback.answer("Не удалось опубликовать (проверьте MAIN_GROUP_ID).", show_alert=True)
+    except Exception as e:
+        logger.error(f"Failed to publish poll {poll_id}: {e}")
+        await callback.answer("Ошибка публикации в группу.", show_alert=True)
+    await show_poll_card(callback, poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "cls_ask"))
+async def cb_poll_close_ask(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not await _can_manage_poll(callback.from_user.id, poll):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    await callback.answer()
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔒 Да, завершить опрос", callback_data=PollAction(action="cls_yes", poll_id=poll_id).pack())],
+            [InlineKeyboardButton(text="↩️ Отмена", callback_data=PollAction(action="view", poll_id=poll_id).pack())],
+        ]
+    )
+    await _safe_edit_or_send(
+        callback,
+        f"Завершить голосование <b>{escape(poll['title'])}</b>?\nНовые голоса приниматься не будут, итоги будут зафиксированы.",
+        kb,
+    )
+
+
+@router.callback_query(PollAction.filter(F.action == "cls_yes"))
+async def cb_poll_close_yes(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not await _can_manage_poll(callback.from_user.id, poll):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    closed = await db.close_mj_poll(poll_id)
+    if not closed:
+        await callback.answer("Опрос уже завершён.", show_alert=False)
+        await _show_results(callback, poll_id)
+        return
+
+    options = await db.get_mj_poll_options(poll_id)
+    grouped = await db.get_mj_votes_grouped(poll_id)
+    results = compute_majority_judgment(options, grouped["votes_by_option"])
+    final_html = format_results_html(
+        title=poll["title"],
+        results=results,
+        total_voters=grouped["total_voters"],
+        is_closed=True,
+        is_anonymous=bool(poll.get("is_anonymous", True)),
+        description=poll.get("description"),
+    )
+
+    if poll.get("group_chat_id") and poll.get("group_message_id"):
+        try:
+            await callback.bot.edit_message_text(
+                chat_id=int(poll["group_chat_id"]),
+                message_id=int(poll["group_message_id"]),
+                text=final_html,
+                reply_markup=None,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception as e:
+            logger.debug(f"Could not update closed group poll card {poll_id}: {e}")
+
+    await callback.answer("🏁 Голосование завершено!")
+    await _show_results(callback, poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "del_ask"))
+async def cb_poll_delete_ask(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not await _can_manage_poll(callback.from_user.id, poll):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    await callback.answer()
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🗑 Да, удалить навсегда", callback_data=PollAction(action="del_yes", poll_id=poll_id).pack())],
+            [InlineKeyboardButton(text="↩️ Отмена", callback_data=PollAction(action="view", poll_id=poll_id).pack())],
+        ]
+    )
+    await _safe_edit_or_send(
+        callback,
+        f"Удалить опрос <b>{escape(poll['title'])}</b> вместе со всеми голосами?",
+        kb,
+    )
+
+
+@router.callback_query(PollAction.filter(F.action == "del_yes"))
+async def cb_poll_delete_yes(callback: CallbackQuery, callback_data: PollAction):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or not await _can_manage_poll(callback.from_user.id, poll):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    await db.delete_mj_poll(poll_id)
+    await callback.answer("🗑 Опрос удалён")
+    await show_polls_menu(callback, page=0)
+
+
+# ---------------------------------------------------------------------------
+# Мастер создания опроса (FSM в ЛС)
+# ---------------------------------------------------------------------------
+
+def _cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="❌ Отмена", callback_data=PollAction(action="cancel").pack())
+    ]])
+
+
+async def _show_creation_preview(target: Message | CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    title = data.get("title", "")
+    description = data.get("description")
+    options = data.get("options", [])
+    is_anon = bool(data.get("is_anonymous", True))
+    user_is_admin = await is_admin(target.from_user.id)
+
+    lines = [
+        "📝 <b>Проверьте голосование перед созданием</b>",
+        "",
+        f"<b>{escape(title)}</b>",
+    ]
+    if description:
+        lines.append(f"<i>{escape(description)}</i>")
+    lines.append(f"Режим: <b>{'🔒 анонимное' if is_anon else '👥 открытое'}</b> · Метод: <b>Majority Judgment (1–5)</b>")
+    lines.append("")
+    for idx, opt in enumerate(options, start=1):
+        lines.append(f"{idx}. {escape(opt)}")
+
+    rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(
+            text="🔒 Анонимность: ВКЛ (сделать открытым)" if is_anon else "👥 Анонимность: ВЫКЛ (сделать анонимным)",
+            callback_data=PollAction(action="anon").pack(),
+        )],
+        [InlineKeyboardButton(text="✅ Создать опрос", callback_data=PollAction(action="go").pack())],
+    ]
+    if user_is_admin:
+        rows.append([
+            InlineKeyboardButton(text="📢 Создать и сразу в основной чат", callback_data=PollAction(action="go_pub").pack())
+        ])
+    rows.append([
+        InlineKeyboardButton(text="❌ Отмена", callback_data=PollAction(action="cancel").pack())
+    ])
+
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(PollAction.filter(F.action == "new"))
+async def cb_poll_new(callback: CallbackQuery, state: FSMContext):
+    await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.set_state(PollCreationStates.waiting_for_title)
+    await state.update_data(is_anonymous=True)
+    await _safe_edit_or_send(
+        callback,
+        "📝 <b>Новое голосование (Majority Judgment)</b>\n\nШаг 1 из 3 — напишите <b>тему (вопрос)</b> голосования:",
+        _cancel_kb(),
+    )
+
+
+@router.callback_query(PollAction.filter(F.action == "cancel"), StateFilter("*"))
+async def cb_poll_create_cancel(callback: CallbackQuery, state: FSMContext):
+    await callback.answer("Отменено")
+    await state.clear()
+    if await is_admin(callback.from_user.id):
+        await show_polls_menu(callback, page=0)
+    else:
+        await _safe_edit_or_send(callback, "Отменено.")
+
+
+@router.message(PollCreationStates.waiting_for_title, F.chat.type == "private", F.text)
+async def msg_poll_title(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(ADMIN_ONLY_MSG)
+        return
+    title = (message.text or "").strip()
+    if len(title) < 3:
+        await message.answer("Тема слишком короткая — напишите хотя бы 3 символа:", reply_markup=_cancel_kb())
+        return
+    if len(title) > MAX_TITLE_LEN:
+        title = title[:MAX_TITLE_LEN].rstrip()
+    await state.update_data(title=title)
+    await state.set_state(PollCreationStates.waiting_for_description)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⏭ Пропустить описание", callback_data=PollAction(action="skip_desc").pack())],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=PollAction(action="cancel").pack())],
+        ]
+    )
+    await message.answer(
+        "Шаг 2 из 3 — добавьте короткое <b>описание / контекст</b> (или нажмите «Пропустить»):",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(PollAction.filter(F.action == "skip_desc"), PollCreationStates.waiting_for_description)
+async def cb_poll_skip_desc(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.update_data(description=None)
+    await state.set_state(PollCreationStates.waiting_for_options)
+    await _safe_edit_or_send(
+        callback,
+        "Шаг 3 из 3 — отправьте <b>варианты одним сообщением, по одному в строке</b> (от 2 до 20):\n\n"
+        "<i>Например:\nПицца\nСуши\nБургеры</i>",
+        _cancel_kb(),
+    )
+
+
+@router.message(PollCreationStates.waiting_for_description, F.chat.type == "private", F.text)
+async def msg_poll_description(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(ADMIN_ONLY_MSG)
+        return
+    desc = (message.text or "").strip()
+    if len(desc) > MAX_DESC_LEN:
+        desc = desc[:MAX_DESC_LEN].rstrip()
+    await state.update_data(description=desc or None)
+    await state.set_state(PollCreationStates.waiting_for_options)
+    await message.answer(
+        "Шаг 3 из 3 — отправьте <b>варианты одним сообщением, по одному в строке</b> (от 2 до 20):\n\n"
+        "<i>Например:\nПицца\nСуши\nБургеры</i>",
+        reply_markup=_cancel_kb(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(PollCreationStates.waiting_for_options, F.chat.type == "private", F.text)
+async def msg_poll_options(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(ADMIN_ONLY_MSG)
+        return
+    options = _parse_options_text(message.text or "")
+    if len(options) < MIN_OPTIONS:
+        await message.answer(
+            f"Нужно минимум <b>{MIN_OPTIONS}</b> разных варианта, каждый с новой строки. Попробуйте ещё раз:",
+            reply_markup=_cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+    if len(options) > MAX_OPTIONS:
+        await message.answer(
+            f"Максимум <b>{MAX_OPTIONS}</b> вариантов (получено {len(options)}). Сократите список и отправьте снова:",
+            reply_markup=_cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+    await state.update_data(options=options)
+    await state.set_state(PollCreationStates.waiting_for_settings)
+    await _show_creation_preview(message, state)
+
+
+@router.callback_query(PollAction.filter(F.action == "anon"), PollCreationStates.waiting_for_settings)
+async def cb_poll_toggle_anon(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    data = await state.get_data()
+    await state.update_data(is_anonymous=not bool(data.get("is_anonymous", True)))
+    await _show_creation_preview(callback, state)
+
+
+async def _finalize_create_poll(callback: CallbackQuery, state: FSMContext, publish_now: bool) -> None:
+    if not await is_admin(callback.from_user.id):
+        await state.clear()
+        await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
+        return
+    data = await state.get_data()
+    title = data.get("title")
+    options = data.get("options") or []
+    if not title or len(options) < MIN_OPTIONS:
+        await callback.answer("Сессия создания устарела, начните заново.", show_alert=True)
+        await state.clear()
+        await show_polls_menu(callback, page=0)
+        return
+
+    user = await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    user_row = user if isinstance(user, dict) and user.get("id") else await db.get_user(telegram_id=callback.from_user.id)
+    poll_id = await db.create_mj_poll(
+        creator_user_id=int(user_row["id"]),
+        title=title,
+        options=options,
+        description=data.get("description"),
+        is_anonymous=bool(data.get("is_anonymous", True)),
+    )
+    await state.clear()
+
+    if publish_now and await is_admin(callback.from_user.id):
+        try:
+            await _publish_poll_to_group(callback.bot, poll_id)
+            await callback.answer("✅ Опрос создан и опубликован в основном чате!")
+        except Exception as e:
+            logger.error(f"Could not publish newly created poll {poll_id}: {e}")
+            await callback.answer("✅ Опрос создан (но публикация в группу не удалась).", show_alert=True)
+    else:
+        await callback.answer("✅ Опрос создан!")
+
+    await show_poll_card(callback, poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "go"), PollCreationStates.waiting_for_settings)
+async def cb_poll_create_go(callback: CallbackQuery, state: FSMContext):
+    await _finalize_create_poll(callback, state, publish_now=False)
+
+
+@router.callback_query(PollAction.filter(F.action == "go_pub"), PollCreationStates.waiting_for_settings)
+async def cb_poll_create_go_pub(callback: CallbackQuery, state: FSMContext):
+    await _finalize_create_poll(callback, state, publish_now=True)

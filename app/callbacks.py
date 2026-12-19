@@ -161,6 +161,20 @@ class EventScheduleOverrideAction(CallbackData, prefix="eso"):
     orig_date: str = ""
     week: int = 0
 
+class PollAction(CallbackData, prefix="mj"):
+    """
+    Колбэк для независимого модуля голосований Majority Judgment.
+    `action`: 'list', 'view', 'vote', 'opt', 'grade', 'res', 'voters',
+              'pub', 'cls_ask', 'cls_yes', 'del_ask', 'del_yes',
+              'new', 'skip_desc', 'anon', 'go', 'go_pub', 'cancel'
+    """
+    action: str
+    poll_id: int = 0
+    option_id: int = 0
+    grade: int = 0
+    page: int = 0
+
+
 class PrepayAction(CallbackData, prefix="pp"):
     """
     Колбэк для предоплаты (абонементы на активность и оплата события сразу).

@@ -155,3 +155,11 @@ class OfferEditStates(StatesGroup):
     waiting_for_value = State()
 
 
+class PollCreationStates(StatesGroup):
+    """Состояния мастера создания голосования Majority Judgment в ЛС."""
+    waiting_for_title = State()
+    waiting_for_description = State()
+    waiting_for_options = State()
+    waiting_for_settings = State()
+
+

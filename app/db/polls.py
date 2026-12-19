@@ -6,6 +6,7 @@ from psycopg.rows import dict_row
 from app.db.base import BaseRepository
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
 
 
 class PollRepository(BaseRepository):
@@ -220,6 +221,77 @@ class PollRepository(BaseRepository):
                     (int(poll_id),),
                 )
                 return cur.rowcount > 0
+
+    async def update_mj_poll_meta(
+        self,
+        poll_id: int,
+        *,
+        title: Any = _UNSET,
+        description: Any = _UNSET,
+        is_anonymous: Any = _UNSET,
+    ) -> bool:
+        """Обновляет поля неопубликованного активного опроса."""
+        sets: List[str] = []
+        params: List[Any] = []
+        if title is not _UNSET:
+            clean_title = (title or "").strip()
+            if not clean_title:
+                raise ValueError("empty_title")
+            sets.append("title = %s")
+            params.append(clean_title)
+        if description is not _UNSET:
+            clean_desc = (description or "").strip() or None
+            sets.append("description = %s")
+            params.append(clean_desc)
+        if is_anonymous is not _UNSET:
+            sets.append("is_anonymous = %s")
+            params.append(bool(is_anonymous))
+        if not sets:
+            return False
+        params.append(int(poll_id))
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"""
+                    UPDATE mj_polls
+                    SET {', '.join(sets)}
+                    WHERE id = %s AND status = 'active' AND group_message_id IS NULL
+                    """,
+                    tuple(params),
+                )
+                return cur.rowcount > 0
+
+    async def replace_mj_poll_options(self, poll_id: int, options: Sequence[str]) -> bool:
+        """Полностью заменяет список вариантов для неопубликованного опроса без голосов."""
+        clean_options = [o.strip() for o in options if o and o.strip()]
+        if len(clean_options) < 2:
+            raise ValueError("not_enough_options")
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        SELECT status, group_message_id,
+                               (SELECT COUNT(*) FROM mj_poll_votes WHERE poll_id = mj_polls.id)
+                        FROM mj_polls
+                        WHERE id = %s
+                        FOR UPDATE
+                        """,
+                        (int(poll_id),),
+                    )
+                    row = await cur.fetchone()
+                    if not row or row[0] != "active" or row[1] is not None or int(row[2] or 0) > 0:
+                        return False
+                    await cur.execute("DELETE FROM mj_poll_options WHERE poll_id = %s", (int(poll_id),))
+                    for pos, label in enumerate(clean_options):
+                        await cur.execute(
+                            """
+                            INSERT INTO mj_poll_options (poll_id, label, position)
+                            VALUES (%s, %s, %s)
+                            """,
+                            (int(poll_id), label, pos),
+                        )
+                    return True
 
     async def delete_mj_poll(self, poll_id: int) -> bool:
         async with self.pool.connection() as conn:

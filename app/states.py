@@ -163,3 +163,8 @@ class PollCreationStates(StatesGroup):
     waiting_for_settings = State()
 
 
+class PollEditStates(StatesGroup):
+    """Состояния редактирования черновика или неопубликованного опроса."""
+    waiting_for_value = State()
+
+

@@ -28,7 +28,8 @@ from app.keyboards import (
     get_offer_desc_skip_keyboard,
     get_offer_quantity_skip_keyboard,
     get_offer_duration_skip_keyboard,
-    get_main_menu_keyboard
+    get_main_menu_keyboard,
+    get_deal_confirm_button_keyboard,
 )
 from app.utils import ensure_user_exists, get_user_balance, format_amount, add_message_ids_to_state, check_is_group_member, is_admin
 
@@ -821,9 +822,15 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             if not seller_notified:
                 buyer_msg += LEXICON_RU["warning_seller_not_notified"].format(seller_username=seller_username)
                 
+            buyer_kb = (
+                get_deal_confirm_button_keyboard(res['transaction_id'])
+                if res.get('transaction_id')
+                else None
+            )
             await bot.send_message(
                 chat_id=buyer['telegram_id'],
                 text=buyer_msg,
+                reply_markup=buyer_kb,
                 parse_mode="HTML"
             )
         except Exception as e:
@@ -1663,13 +1670,18 @@ async def process_request_accept(callback: CallbackQuery, bot: Bot):
         else f"🤝 Вознаграждение по договорённости (перевести можно через <code>/send @{responder_username} сумма</code>)."
     )
     try:
+        author_kb = (
+            get_deal_confirm_button_keyboard(res["transaction_id"])
+            if res.get("transaction_id")
+            else None
+        )
         await callback.message.edit_text(
             f"✅ <b>Исполнитель по запросу «{escaped_title}» подтверждён!</b>\n\n"
             f"👤 Исполнитель: @{responder_username}\n"
             f"{pay_note}\n"
             f"Пост в группе обновлён.",
             parse_mode="HTML",
-            reply_markup=None,
+            reply_markup=author_kb,
         )
     except TelegramBadRequest:
         pass

@@ -187,6 +187,30 @@ class ConnectionManager(BaseRepository):
                     )
                 """)
                 await cur.execute("ALTER TABLE scheduled_broadcasts ADD COLUMN IF NOT EXISTS target_activity_ids TEXT DEFAULT NULL")
+                await cur.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fulfilled_at TIMESTAMPTZ DEFAULT NULL")
+                await cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_transactions_purchase_unfulfilled
+                    ON transactions (from_user_id, to_user_id, created_at DESC)
+                    WHERE type = 'purchase' AND fulfilled_at IS NULL
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS deal_reviews (
+                        id SERIAL PRIMARY KEY,
+                        transaction_id INTEGER NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE CASCADE,
+                        buyer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        offer_title TEXT NOT NULL,
+                        review_text TEXT NOT NULL,
+                        hashtag VARCHAR(100) NOT NULL DEFAULT 'feedback',
+                        group_message_id BIGINT DEFAULT NULL,
+                        reward_amount NUMERIC(18, 4) NOT NULL DEFAULT 0,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                await cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_deal_reviews_seller_created
+                    ON deal_reviews (seller_id, created_at DESC)
+                """)
 
                 # Безопасность Supabase: включаем RLS на всех таблицах public (в т.ч. созданных выше)
                 # и отзываем публичные права PostgREST (anon / authenticated), не затрагивая роль бота (postgres).

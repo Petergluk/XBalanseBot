@@ -168,3 +168,8 @@ class PollEditStates(StatesGroup):
     waiting_for_value = State()
 
 
+class DealReviewStates(StatesGroup):
+    """Состояния ожидания текста отзыва после закрытия покупки."""
+    waiting_for_text = State()
+
+

@@ -24,7 +24,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
     EventEditAction, EventCreationAction, EventScheduleOverrideAction, SettingsAction, TransferAction,
-    ConfirmDeleteAction, OfferAction, HelpAction, PrepayAction
+    ConfirmDeleteAction, OfferAction, HelpAction, PrepayAction, DealAction
 )
 from app.utils import get_next_run_time, format_weekdays, parse_weekdays, WEEKDAYS_SHORT_RU
 from app.lexicon import LEXICON_RU
@@ -42,6 +42,7 @@ def get_main_menu_keyboard(
     is_member: bool = False,
     invite_link: str | None = None,
     group_url: str | None = None,
+    pending_deals_count: int = 0,
 ) -> InlineKeyboardMarkup:
     """Создает клавиатуру главного меню (сетка 3x2 + кнопка перехода в группу внизу)."""
     builder = InlineKeyboardBuilder()
@@ -57,6 +58,13 @@ def get_main_menu_keyboard(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_balance"], callback_data=GeneralAction(action="menu_balance_history").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack()),
     )
+    if pending_deals_count > 0:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"📥 Мои покупки ({pending_deals_count})",
+                callback_data=DealAction(action="list").pack(),
+            )
+        )
     if is_member:
         if group_url:
             builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], url=group_url))
@@ -1217,3 +1225,67 @@ def get_persistent_bottom_keyboard(is_admin: bool = False) -> ReplyKeyboardMarku
         resize_keyboard=True,
         is_persistent=True,
     )
+
+
+def get_pending_deals_keyboard(deals: list[dict]) -> InlineKeyboardMarkup:
+    """Список кнопок «✅ Получено» для каждой незакрытой покупки."""
+    builder = InlineKeyboardBuilder()
+    for d in deals:
+        raw_title = (d.get("title") or "Товар").strip()
+        short_title = raw_title if len(raw_title) <= 28 else raw_title[:25] + "..."
+        builder.row(
+            InlineKeyboardButton(
+                text=f"✅ Получено: «{short_title}»",
+                callback_data=DealAction(action="done", tx_id=int(d["id"])).pack(),
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="⬅️ В главное меню",
+            callback_data=GeneralAction(action="main_menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def get_deal_confirm_button_keyboard(tx_id: int) -> InlineKeyboardMarkup:
+    """Кнопка быстрого подтверждения получения в уведомлении о покупке."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="✅ Получено",
+            callback_data=DealAction(action="done", tx_id=int(tx_id)).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def get_deal_done_keyboard(tx_id: int, reward_label: str | None = None) -> InlineKeyboardMarkup:
+    """Кнопки после закрытия покупки: оставить отзыв (+бонус) или пропустить."""
+    builder = InlineKeyboardBuilder()
+    rev_text = f"📝 Оставить отзыв ({reward_label})" if reward_label else "📝 Оставить отзыв"
+    builder.row(
+        InlineKeyboardButton(
+            text=rev_text,
+            callback_data=DealAction(action="rev", tx_id=int(tx_id)).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="⏭ Без отзыва",
+            callback_data=DealAction(action="skip", tx_id=int(tx_id)).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def get_deal_review_cancel_keyboard(tx_id: int) -> InlineKeyboardMarkup:
+    """Кнопка отмены при вводе текста отзыва."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=DealAction(action="rev_cancel", tx_id=int(tx_id)).pack(),
+        )
+    )
+    return builder.as_markup()

@@ -175,6 +175,16 @@ class PollAction(CallbackData, prefix="mj"):
     page: int = 0
 
 
+class DealAction(CallbackData, prefix="dl"):
+    """
+    Колбэк для закрытия полученных покупок и оставления отзывов.
+    `action`: 'list', 'done', 'rev', 'rev_cancel', 'skip'
+    `tx_id`: ID транзакции покупки (transactions.id)
+    """
+    action: str
+    tx_id: int = 0
+
+
 class PrepayAction(CallbackData, prefix="pp"):
     """
     Колбэк для предоплаты (абонементы на активность и оплата события сразу).

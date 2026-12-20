@@ -178,8 +178,10 @@ async def show_main_menu(message: Message | CallbackQuery):
 
     # Собираем данные дашборда: обязательства и активные лоты
     commitments_str = ""
+    pending_deals_count = 0
     try:
         commitments = await db.get_user_commitments(user_id)
+        pending_deals_count = int(commitments.get("owed_to_me_count", len(commitments.get("owed_to_me") or [])))
         deals_blocks = []
         if commitments.get("owed_by_me"):
             items = []
@@ -280,6 +282,7 @@ async def show_main_menu(message: Message | CallbackQuery):
         is_member=is_member,
         invite_link=invite_link,
         group_url=group_url,
+        pending_deals_count=pending_deals_count,
     )
 
     await ensure_role_bottom_keyboard(bot, user_id)

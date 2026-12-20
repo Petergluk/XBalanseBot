@@ -187,10 +187,12 @@ class OfferRepository(BaseRepository):
                 
                 # 7. Записываем транзакцию
                 comment = f"Покупка товара: {offer['title']}"
-                await conn.execute(
-                    "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s)",
+                tx_cur = await conn.execute(
+                    "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s) RETURNING id",
                     (buyer['id'], seller['id'], price, comment)
                 )
+                tx_row = await tx_cur.fetchone()
+                tx_id = tx_row[0] if tx_row else None
                 
                 # 8. Увеличиваем счетчик транзакций
                 await conn.execute("UPDATE users SET transaction_count = transaction_count + 1 WHERE id IN (%s, %s)", (buyer['id'], seller['id']))
@@ -215,7 +217,8 @@ class OfferRepository(BaseRepository):
                     "seller": seller,
                     "buyer": buyer,
                     "price": price,
-                    "remaining_quantity": new_quantity
+                    "remaining_quantity": new_quantity,
+                    "transaction_id": tx_id,
                 }
 
     async def execute_request_fulfillment(
@@ -288,6 +291,7 @@ class OfferRepository(BaseRepository):
 
                 from app.config import SUPER_ADMIN_ID
                 price = Decimal(str(offer['price']))
+                tx_id = None
                 if price > 0:
                     if author['telegram_id'] != SUPER_ADMIN_ID and author['balance'] < price:
                         raise ValueError("insufficient_funds")
@@ -301,10 +305,12 @@ class OfferRepository(BaseRepository):
                         (price, price, responder['id'])
                     )
                     comment = f"Оплата по запросу: {offer['title']}"
-                    await conn.execute(
-                        "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s)",
+                    tx_cur = await conn.execute(
+                        "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s) RETURNING id",
                         (author['id'], responder['id'], price, comment)
                     )
+                    tx_row = await tx_cur.fetchone()
+                    tx_id = tx_row[0] if tx_row else None
                     await conn.execute("UPDATE users SET transaction_count = transaction_count + 1 WHERE id IN (%s, %s)", (author['id'], responder['id']))
 
                 new_quantity = max(0, int(offer['quantity']) - 1)
@@ -324,6 +330,7 @@ class OfferRepository(BaseRepository):
                     "responder": responder,
                     "price": price,
                     "remaining_quantity": new_quantity,
+                    "transaction_id": tx_id,
                 }
 
     async def cancel_offer(self, offer_id: int, user_telegram_id: int) -> bool:
@@ -356,15 +363,16 @@ class OfferRepository(BaseRepository):
     async def get_user_commitments(self, telegram_id: int) -> Dict[str, Any]:
         """Возвращает обязательства пользователя:
         - active_selling_count: число активных лотов на бирже
-        - owed_by_me: список проданных лотов (где продавец - я, статус 'sold'), за которые получена оплата и нужно выполнить услугу/передать товар
-        - owed_to_me: список купленных лотов (где покупатель - я, статус 'sold'), которые мне должны передать
+        - owed_by_me: список незакрытых продаж (нужно выполнить услугу/передать товар)
+        - owed_to_me: список незакрытых покупок (мне должны предоставить)
+        - owed_to_me_count: общее число незакрытых покупок
         """
         async with self.pool.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT id FROM users WHERE telegram_id = %s", (telegram_id,))
                 user = await cur.fetchone()
                 if not user:
-                    return {"active_selling_count": 0, "owed_by_me": [], "owed_to_me": []}
+                    return {"active_selling_count": 0, "owed_by_me": [], "owed_to_me": [], "owed_to_me_count": 0}
 
                 await cur.execute(
                     "SELECT COUNT(*) as cnt FROM offers WHERE seller_id = %s AND status = 'active'",
@@ -380,7 +388,7 @@ class OfferRepository(BaseRepository):
                               b.username AS buyer_username
                        FROM transactions t
                        LEFT JOIN users b ON t.from_user_id = b.id
-                       WHERE t.to_user_id = %s AND t.type = 'purchase'
+                       WHERE t.to_user_id = %s AND t.type = 'purchase' AND t.fulfilled_at IS NULL
                        ORDER BY t.created_at DESC LIMIT 5""",
                     (user['id'],)
                 )
@@ -393,14 +401,172 @@ class OfferRepository(BaseRepository):
                               s.username AS seller_username
                        FROM transactions t
                        LEFT JOIN users s ON t.to_user_id = s.id
-                       WHERE t.from_user_id = %s AND t.type = 'purchase'
+                       WHERE t.from_user_id = %s AND t.type = 'purchase' AND t.fulfilled_at IS NULL
                        ORDER BY t.created_at DESC LIMIT 5""",
                     (user['id'],)
                 )
                 owed_to_me = await cur.fetchall()
 
+                await cur.execute(
+                    "SELECT COUNT(*) as cnt FROM transactions WHERE from_user_id = %s AND type = 'purchase' AND fulfilled_at IS NULL",
+                    (user['id'],)
+                )
+                cnt_row = await cur.fetchone()
+                owed_to_me_count = cnt_row['cnt'] if cnt_row else 0
+
                 return {
                     "active_selling_count": active_count,
                     "owed_by_me": owed_by_me or [],
                     "owed_to_me": owed_to_me or [],
+                    "owed_to_me_count": owed_to_me_count,
                 }
+
+    async def get_buyer_pending_deals(self, buyer_telegram_id: int, limit: int = 15):
+        """Возвращает незакрытые покупки пользователя с данными продавца."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute("SELECT id FROM users WHERE telegram_id = %s", (buyer_telegram_id,))
+                user = await cur.fetchone()
+                if not user:
+                    return []
+                await cur.execute(
+                    """SELECT t.id,
+                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^(Покупка товара|Оплата по запросу):\s*', ''), ''), 'Товар на бирже') AS title,
+                              t.amount AS price,
+                              t.created_at,
+                              s.id AS seller_id,
+                              s.telegram_id AS seller_telegram_id,
+                              s.username AS seller_username
+                       FROM transactions t
+                       LEFT JOIN users s ON t.to_user_id = s.id
+                       WHERE t.from_user_id = %s AND t.type = 'purchase' AND t.fulfilled_at IS NULL
+                       ORDER BY t.created_at DESC
+                       LIMIT %s""",
+                    (user['id'], limit),
+                )
+                return await cur.fetchall() or []
+
+    async def get_purchase_deal(self, tx_id: int) -> Optional[Dict[str, Any]]:
+        """Возвращает полную информацию о сделке покупки по ID транзакции."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """SELECT t.id,
+                              COALESCE(NULLIF(REGEXP_REPLACE(COALESCE(t.comment, ''), '^(Покупка товара|Оплата по запросу):\s*', ''), ''), 'Товар на бирже') AS title,
+                              t.amount AS price,
+                              t.created_at,
+                              t.fulfilled_at,
+                              b.id AS buyer_id,
+                              b.telegram_id AS buyer_telegram_id,
+                              b.username AS buyer_username,
+                              s.id AS seller_id,
+                              s.telegram_id AS seller_telegram_id,
+                              s.username AS seller_username
+                       FROM transactions t
+                       LEFT JOIN users b ON t.from_user_id = b.id
+                       LEFT JOIN users s ON t.to_user_id = s.id
+                       WHERE t.id = %s AND t.type = 'purchase'""",
+                    (tx_id,),
+                )
+                return await cur.fetchone()
+
+    async def mark_deal_fulfilled(self, tx_id: int, buyer_telegram_id: int) -> Optional[Dict[str, Any]]:
+        """Атомарно отмечает покупку как полученную (fulfilled_at = NOW())."""
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT id FROM users WHERE telegram_id = %s", (buyer_telegram_id,))
+                    buyer = await cur.fetchone()
+                    if not buyer:
+                        return None
+                    await cur.execute(
+                        """UPDATE transactions
+                           SET fulfilled_at = CURRENT_TIMESTAMP
+                           WHERE id = %s AND type = 'purchase' AND from_user_id = %s AND fulfilled_at IS NULL
+                           RETURNING id""",
+                        (tx_id, buyer['id']),
+                    )
+                    updated = await cur.fetchone()
+                    if not updated:
+                        return None
+        return await self.get_purchase_deal(tx_id)
+
+    async def get_feedback_tag_rule(self) -> Optional[Dict[str, Any]]:
+        """Находит активное правило хэштега для отзывов (feedback / фидбэк / отзыв)."""
+        from app.services.deal_reviews import pick_feedback_rule
+        rules = await self.get_active_tag_rules()
+        return pick_feedback_rule(rules)
+
+    async def has_deal_review(self, tx_id: int) -> bool:
+        """Проверяет, оставлен ли уже отзыв для данной покупки."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT 1 FROM deal_reviews WHERE transaction_id = %s LIMIT 1", (tx_id,))
+                return (await cur.fetchone()) is not None
+
+    async def save_deal_review(
+        self,
+        tx_id: int,
+        buyer_id: int,
+        seller_id: Optional[int],
+        offer_title: str,
+        review_text: str,
+        hashtag: str,
+        group_message_id: Optional[int] = None,
+        reward_amount=0,
+    ) -> Optional[int]:
+        """Сохраняет отзыв по сделке в БД (не более одного отзыва на транзакцию)."""
+        from decimal import Decimal
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """INSERT INTO deal_reviews
+                           (transaction_id, buyer_id, seller_id, offer_title, review_text, hashtag, group_message_id, reward_amount)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (transaction_id) DO NOTHING
+                       RETURNING id""",
+                    (
+                        tx_id,
+                        buyer_id,
+                        seller_id,
+                        offer_title,
+                        review_text,
+                        hashtag,
+                        group_message_id,
+                        Decimal(str(reward_amount or 0)),
+                    ),
+                )
+                row = await cur.fetchone()
+                return row[0] if row else None
+
+    async def update_deal_review_reward(
+        self,
+        tx_id: int,
+        reward_amount,
+        group_message_id: Optional[int] = None,
+    ) -> None:
+        """Обновляет сумму начисленного бонуса и message_id опубликованного отзыва."""
+        from decimal import Decimal
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """UPDATE deal_reviews
+                   SET reward_amount = %s,
+                       group_message_id = COALESCE(%s, group_message_id)
+                   WHERE transaction_id = %s""",
+                (Decimal(str(reward_amount or 0)), group_message_id, tx_id),
+            )
+
+    async def get_seller_reviews(self, seller_id: int, limit: int = 10):
+        """Возвращает последние отзывы о сделках продавца."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """SELECT r.*, b.username AS buyer_username
+                       FROM deal_reviews r
+                       LEFT JOIN users b ON r.buyer_id = b.id
+                       WHERE r.seller_id = %s
+                       ORDER BY r.created_at DESC
+                       LIMIT %s""",
+                    (seller_id, limit),
+                )
+                return await cur.fetchall() or []

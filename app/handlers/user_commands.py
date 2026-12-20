@@ -276,12 +276,10 @@ async def show_main_menu(message: Message | CallbackQuery):
             logger.warning(f"Failed to create invite link for main menu: {e}")
 
     group_url = get_direct_group_url() if is_member else None
-    user_is_admin = await is_admin(user_id)
     keyboard = get_main_menu_keyboard(
         is_member=is_member,
         invite_link=invite_link,
         group_url=group_url,
-        is_admin_user=user_is_admin,
     )
 
     await ensure_role_bottom_keyboard(bot, user_id)

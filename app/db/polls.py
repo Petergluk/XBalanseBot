@@ -19,10 +19,12 @@ class PollRepository(BaseRepository):
         options: Sequence[str],
         description: Optional[str] = None,
         is_anonymous: bool = True,
+        poll_type: str = "mj",
     ) -> int:
         clean_title = (title or "").strip()
         clean_desc = (description or "").strip() or None
         clean_options = [o.strip() for o in options if o and o.strip()]
+        clean_type = "schulze" if poll_type == "schulze" else "mj"
         if not clean_title:
             raise ValueError("empty_title")
         if len(clean_options) < 2:
@@ -33,11 +35,11 @@ class PollRepository(BaseRepository):
                 async with conn.cursor() as cur:
                     await cur.execute(
                         """
-                        INSERT INTO mj_polls (creator_id, title, description, is_anonymous, status)
-                        VALUES (%s, %s, %s, %s, 'active')
+                        INSERT INTO mj_polls (creator_id, title, description, is_anonymous, status, poll_type)
+                        VALUES (%s, %s, %s, %s, 'active', %s)
                         RETURNING id
                         """,
-                        (creator_user_id, clean_title, clean_desc, bool(is_anonymous)),
+                        (creator_user_id, clean_title, clean_desc, bool(is_anonymous), clean_type),
                     )
                     poll_id = (await cur.fetchone())[0]
                     for pos, label in enumerate(clean_options):
@@ -87,7 +89,12 @@ class PollRepository(BaseRepository):
                         p.*,
                         u.telegram_id AS creator_telegram_id,
                         u.username AS creator_username,
-                        (SELECT COUNT(DISTINCT v.voter_telegram_id) FROM mj_poll_votes v WHERE v.poll_id = p.id) AS voters_count,
+                        (
+                            CASE WHEN p.poll_type = 'schulze'
+                                THEN (SELECT COUNT(DISTINCT r.voter_telegram_id) FROM mj_poll_rankings r WHERE r.poll_id = p.id)
+                                ELSE (SELECT COUNT(DISTINCT v.voter_telegram_id) FROM mj_poll_votes v WHERE v.poll_id = p.id)
+                            END
+                        ) AS voters_count,
                         (SELECT COUNT(*) FROM mj_poll_options o WHERE o.poll_id = p.id) AS options_count
                     FROM mj_polls p
                     JOIN users u ON u.id = p.creator_id
@@ -166,11 +173,120 @@ class PollRepository(BaseRepository):
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_votes WHERE poll_id = %s",
-                    (int(poll_id),),
+                    """
+                    SELECT CASE WHEN poll_type = 'schulze'
+                        THEN (SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_rankings WHERE poll_id = %s)
+                        ELSE (SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_votes WHERE poll_id = %s)
+                    END
+                    FROM mj_polls WHERE id = %s
+                    """,
+                    (int(poll_id), int(poll_id), int(poll_id)),
                 )
                 row = await cur.fetchone()
-                return int(row[0] or 0)
+                return int(row[0] or 0) if row else 0
+
+    async def save_mj_ranking(
+        self,
+        poll_id: int,
+        voter_telegram_id: int,
+        ordered_option_ids: Sequence[int],
+    ) -> bool:
+        """Атомарно сохраняет упорядоченный выбор пользователя для опроса Шульца."""
+        unique_ids: List[int] = []
+        seen = set()
+        for oid in ordered_option_ids:
+            iv = int(oid)
+            if iv not in seen:
+                seen.add(iv)
+                unique_ids.append(iv)
+        if not unique_ids:
+            return False
+
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT id FROM mj_polls WHERE id = %s AND status = 'active' AND poll_type = 'schulze' FOR SHARE",
+                        (int(poll_id),),
+                    )
+                    if not await cur.fetchone():
+                        return False
+                    await cur.execute(
+                        "SELECT id FROM mj_poll_options WHERE poll_id = %s",
+                        (int(poll_id),),
+                    )
+                    valid_ids = {int(r[0]) for r in await cur.fetchall()}
+                    filtered = [oid for oid in unique_ids if oid in valid_ids]
+                    if not filtered:
+                        return False
+                    await cur.execute(
+                        "DELETE FROM mj_poll_rankings WHERE poll_id = %s AND voter_telegram_id = %s",
+                        (int(poll_id), int(voter_telegram_id)),
+                    )
+                    for pos, oid in enumerate(filtered, start=1):
+                        await cur.execute(
+                            """
+                            INSERT INTO mj_poll_rankings (poll_id, option_id, voter_telegram_id, rank_pos, updated_at)
+                            VALUES (%s, %s, %s, %s, NOW())
+                            """,
+                            (int(poll_id), oid, int(voter_telegram_id), pos),
+                        )
+                    return True
+
+    async def get_mj_user_ranking(self, poll_id: int, voter_telegram_id: int) -> List[int]:
+        """Возвращает упорядоченный список option_id, выбранный пользователем."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT option_id
+                    FROM mj_poll_rankings
+                    WHERE poll_id = %s AND voter_telegram_id = %s
+                    ORDER BY rank_pos ASC, option_id ASC
+                    """,
+                    (int(poll_id), int(voter_telegram_id)),
+                )
+                rows = await cur.fetchall()
+                return [int(r[0]) for r in rows]
+
+    async def get_mj_schulze_ballots(self, poll_id: int) -> List[Dict[int, int]]:
+        """Возвращает список бюллетеней [{option_id: rank_pos}, ...] для метода Шульца."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT voter_telegram_id, option_id, rank_pos
+                    FROM mj_poll_rankings
+                    WHERE poll_id = %s
+                    ORDER BY voter_telegram_id ASC, rank_pos ASC
+                    """,
+                    (int(poll_id),),
+                )
+                rows = await cur.fetchall()
+        by_voter: Dict[int, Dict[int, int]] = {}
+        for uid, oid, rank_pos in rows:
+            by_voter.setdefault(int(uid), {})[int(oid)] = int(rank_pos)
+        return list(by_voter.values())
+
+    async def get_mj_open_schulze_ballots(self, poll_id: int) -> List[Dict[str, Any]]:
+        """Для открытых опросов Шульца возвращает ранги по участникам."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT
+                        r.voter_telegram_id,
+                        u.username,
+                        r.option_id,
+                        r.rank_pos
+                    FROM mj_poll_rankings r
+                    LEFT JOIN users u ON u.telegram_id = r.voter_telegram_id
+                    WHERE r.poll_id = %s
+                    ORDER BY r.voter_telegram_id ASC, r.rank_pos ASC
+                    """,
+                    (int(poll_id),),
+                )
+                return await cur.fetchall()
 
     async def get_mj_open_ballots(self, poll_id: int) -> List[Dict[str, Any]]:
         """Для открытых (неанонимных) опросов возвращает оценки по участникам."""
@@ -229,6 +345,7 @@ class PollRepository(BaseRepository):
         title: Any = _UNSET,
         description: Any = _UNSET,
         is_anonymous: Any = _UNSET,
+        poll_type: Any = _UNSET,
     ) -> bool:
         """Обновляет поля неопубликованного активного опроса."""
         sets: List[str] = []
@@ -246,6 +363,10 @@ class PollRepository(BaseRepository):
         if is_anonymous is not _UNSET:
             sets.append("is_anonymous = %s")
             params.append(bool(is_anonymous))
+        if poll_type is not _UNSET:
+            clean_type = "schulze" if poll_type == "schulze" else "mj"
+            sets.append("poll_type = %s")
+            params.append(clean_type)
         if not sets:
             return False
         params.append(int(poll_id))
@@ -272,7 +393,10 @@ class PollRepository(BaseRepository):
                     await cur.execute(
                         """
                         SELECT status, group_message_id,
-                               (SELECT COUNT(*) FROM mj_poll_votes WHERE poll_id = mj_polls.id)
+                               (
+                                   (SELECT COUNT(*) FROM mj_poll_votes WHERE poll_id = mj_polls.id)
+                                   + (SELECT COUNT(*) FROM mj_poll_rankings WHERE poll_id = mj_polls.id)
+                               )
                         FROM mj_polls
                         WHERE id = %s
                         FOR UPDATE

@@ -161,6 +161,18 @@ class ConnectionManager(BaseRepository):
                 """)
                 await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_options_poll_pos ON mj_poll_options (poll_id, position)")
                 await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_votes_poll_voter ON mj_poll_votes (poll_id, voter_telegram_id)")
+                await cur.execute("ALTER TABLE mj_polls ADD COLUMN IF NOT EXISTS poll_type VARCHAR(16) NOT NULL DEFAULT 'mj'")
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS mj_poll_rankings (
+                        poll_id INTEGER NOT NULL REFERENCES mj_polls(id) ON DELETE CASCADE,
+                        option_id INTEGER NOT NULL REFERENCES mj_poll_options(id) ON DELETE CASCADE,
+                        voter_telegram_id BIGINT NOT NULL,
+                        rank_pos SMALLINT NOT NULL CHECK (rank_pos >= 1),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (poll_id, option_id, voter_telegram_id)
+                    )
+                """)
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_rankings_poll_voter ON mj_poll_rankings (poll_id, voter_telegram_id)")
 
                 # Безопасность Supabase: включаем RLS на всех таблицах public (в т.ч. созданных выше)
                 # и отзываем публичные права PostgREST (anon / authenticated), не затрагивая роль бота (postgres).

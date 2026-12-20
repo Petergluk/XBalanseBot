@@ -214,18 +214,18 @@ LEXICON_RU: dict[str, str] = {
     "btn_confirm": "✅ Подтвердить",
 
     # === Инлайн Кнопки ===
-    "btn_menu_send": "💸 Перевести Ӫ",
-    "btn_menu_create_offer": "📦 Создать объявление",
-    "btn_menu_activity": "🎨 Активности сообщества",
-    "btn_menu_event": "📅 Ближайшие события",
-    "btn_menu_balance": "📜 История операций",
-    "btn_menu_help": "📖 Справка",
+    "btn_menu_send": "Перевести Ӫ",
+    "btn_menu_create_offer": "Создать объявление",
+    "btn_menu_activity": "Активности сообщества",
+    "btn_menu_event": "Ближайшие события",
+    "btn_menu_balance": "История операций",
+    "btn_menu_help": "Справка",
 
     # === Клавиатура онбординга ===
     "btn_onboarding_agree": "✅ Согласен",
-    "btn_join_group": "🚀 Вступить в группу",
-    "btn_enter_group": "👥 Войти в группу",
-    "btn_go_to_group": "💬 Перейти в группу",
+    "btn_join_group": "Вступить в группу",
+    "btn_enter_group": "Войти в группу",
+    "btn_go_to_group": "Перейти в группу",
 
     # === Общие кнопки ===
     "btn_back_to_menu": "⬅️ Назад в меню",
@@ -652,19 +652,19 @@ LEXICON_RU: dict[str, str] = {
     "msg_history_header": "📊 <b>История транзакций за последние {days} дней:</b>",
     "msg_current_balance": "\n💰 <b>Текущий баланс:</b> {balance} {currency_symbol}",
     "msg_main_menu": (
-        "👤 <b>{name}</b>{username_part}\n"
-        "💰 Баланс: <b>{balance} {currency_symbol}</b>"
+        "<b>{name}</b>{username_part}\n"
+        "Баланс: <b>{balance} {currency_symbol}</b>"
         "{upcoming_event_str}"
         "{commitments_str}"
     ),
-    "msg_dashboard_upcoming_event": "\n📅 <b>Ближайшее событие:</b> {event_name} ({event_time} MSK)",
-    "msg_dashboard_upcoming_events_header": "\n📅 <b>Ближайшие события:</b>",
+    "msg_dashboard_upcoming_event": "\n\n<b>Ближайшее событие:</b> {event_name} ({event_time} MSK)",
+    "msg_dashboard_upcoming_events_header": "\n\n<b>Ближайшие события:</b>",
     "msg_dashboard_upcoming_event_item": "  • {event_name} ({event_time} MSK)",
-    "msg_dashboard_owed_by_me_header": "📤 <b>Вы должны передать:</b>",
+    "msg_dashboard_owed_by_me_header": "<b>Вы должны передать:</b>",
     "msg_dashboard_owed_by_me_item": "  • «{title}» для {buyer}",
-    "msg_dashboard_owed_to_me_header": "📥 <b>Вам должны предоставить:</b>",
+    "msg_dashboard_owed_to_me_header": "<b>Вам должны предоставить:</b>",
     "msg_dashboard_owed_to_me_item": "  • «{title}» от {seller}",
-    "msg_dashboard_active_offers": "🏷 Активных лотов на бирже: <b>{count}</b>",
+    "msg_dashboard_active_offers": "Активных лотов на бирже: <b>{count}</b>",
     "msg_already_group_member": "✅ Вы уже являетесь участником группы!",
     "msg_invite_link_ready": "🎉 <b>Ваша персональная ссылка для вступления в группу готова!</b>",
     "msg_balance_and_history": (

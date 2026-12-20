@@ -191,13 +191,7 @@ async def show_main_menu(message: Message | CallbackQuery):
             nl = chr(10)
             deals_blocks.append(LEXICON_RU["msg_dashboard_owed_by_me_header"] + nl + nl.join(items))
 
-        if commitments.get("owed_to_me"):
-            items = []
-            for o in commitments["owed_to_me"]:
-                seller = f"@{o['seller_username']}" if o.get("seller_username") else "продавца"
-                items.append(LEXICON_RU["msg_dashboard_owed_to_me_item"].format(title=escape(o["title"]), seller=seller))
-            nl = chr(10)
-            deals_blocks.append(LEXICON_RU["msg_dashboard_owed_to_me_header"] + nl + nl.join(items))
+        # Список покупок перенесён в кнопку «Мои покупки» главного меню
 
         if commitments.get("active_selling_count", 0) > 0:
             deals_blocks.append(LEXICON_RU["msg_dashboard_active_offers"].format(count=commitments["active_selling_count"]))

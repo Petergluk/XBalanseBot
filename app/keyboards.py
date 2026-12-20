@@ -44,41 +44,35 @@ def get_main_menu_keyboard(
     group_url: str | None = None,
     pending_deals_count: int = 0,
 ) -> InlineKeyboardMarkup:
-    """Создает клавиатуру главного меню (сетка 3x2 + кнопка перехода в группу внизу)."""
+    """Создает клавиатуру главного меню (сетка 4x2 без визуального шума)."""
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_event"], callback_data=GeneralAction(action="menu_event").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_activity"], callback_data=GeneralAction(action="menu_activity").pack()),
     )
+    deals_label = f"Мои покупки ({pending_deals_count})" if pending_deals_count > 0 else "Мои покупки"
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_send"], callback_data=GeneralAction(action="menu_send").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_create_offer"], callback_data=GeneralAction(action="menu_create_offer").pack()),
+        InlineKeyboardButton(text=deals_label, callback_data=DealAction(action="list").pack()),
     )
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_balance"], callback_data=GeneralAction(action="menu_balance_history").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_create_offer"], callback_data=GeneralAction(action="menu_create_offer").pack()),
     )
-    if pending_deals_count > 0:
-        builder.row(
-            InlineKeyboardButton(
-                text=f"📥 Мои покупки ({pending_deals_count})",
-                callback_data=DealAction(action="list").pack(),
-            )
-        )
     if is_member:
         if group_url:
-            builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], url=group_url))
+            group_btn = InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], url=group_url)
         else:
-            builder.row(
-                InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], callback_data=GeneralAction(action="get_invite_link").pack())
-            )
+            group_btn = InlineKeyboardButton(text=LEXICON_RU["btn_go_to_group"], callback_data=GeneralAction(action="get_invite_link").pack())
     else:
         if invite_link:
-            builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_join_group"], url=invite_link))
+            group_btn = InlineKeyboardButton(text=LEXICON_RU["btn_join_group"], url=invite_link)
         else:
-            builder.row(
-                InlineKeyboardButton(text=LEXICON_RU["btn_enter_group"], callback_data=GeneralAction(action="get_invite_link").pack())
-            )
+            group_btn = InlineKeyboardButton(text=LEXICON_RU["btn_enter_group"], callback_data=GeneralAction(action="get_invite_link").pack())
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_help"], callback_data=GeneralAction(action="menu_help").pack()),
+        group_btn,
+    )
     return builder.as_markup()
 
 
@@ -242,12 +236,11 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
             schedule_overrides=event.get('schedule_overrides'),
         )
         if next_run_dt:
-            short_date = next_run_dt.strftime("%d.%m")
-            wd_short = WEEKDAYS_SHORT_RU[next_run_dt.weekday()].lower()
+            wd_full = WEEKDAYS_RU[next_run_dt.weekday()]
             time_str = next_run_dt.strftime("%H:%M")
-            button_text = f"🗓️ {short_date} ({wd_short}) в {time_str} — {event_name_display}"
+            button_text = f"{wd_full}, {event_name_display} в {time_str}"
         else:
-            button_text = f"🗓️ {event_name_display}"
+            button_text = event_name_display
         builder.row(InlineKeyboardButton(text=button_text, callback_data=EventAction(action="view_in_activity", event_id=event['id']).pack()))
 
     if activity_id != 1: # Системную активность нельзя отписывать

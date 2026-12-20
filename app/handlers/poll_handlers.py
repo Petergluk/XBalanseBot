@@ -383,26 +383,17 @@ async def _show_vote_step(target: Message | CallbackQuery, poll_id: int, opt_idx
     user_votes = await db.get_mj_user_votes(poll_id, user_tg_id)
     current_grade = user_votes.get(opt_id)
 
-    progress_dots = " ".join(
-        "🟢" if int(o["id"]) in user_votes else ("🔵" if i == opt_idx else "⚪")
-        for i, o in enumerate(options)
-    )
     lines = [
-        f"🗳 <b>{escape(poll['title'])}</b>",
-        f"Пункт <b>{opt_idx + 1}</b> из <b>{len(options)}</b>  ·  оценено {len(user_votes)}/{len(options)}",
-    ]
-    if len(options) <= 12:
-        lines.append(progress_dots)
-    lines.extend([
+        f"<i>{escape(poll['title'])} · {opt_idx + 1} из {len(options)}</i>",
         "",
         f"<b>{escape(opt['label'])}</b>",
         "",
         (
-            f"Ваша текущая оценка: <b>{grade_emoji(current_grade)} {current_grade}</b>"
+            f"Текущая оценка: {grade_emoji(current_grade)} {current_grade}"
             if current_grade
             else "Поставьте оценку от 1 до 5:"
         ),
-    ])
+    ]
 
     grade_row: List[InlineKeyboardButton] = []
     for g in (1, 2, 3, 4, 5):
@@ -418,14 +409,14 @@ async def _show_vote_step(target: Message | CallbackQuery, poll_id: int, opt_idx
 
     nav_row: List[InlineKeyboardButton] = []
     if opt_idx > 0:
-        nav_row.append(InlineKeyboardButton(text="⬅️ Пред.", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx - 1).pack()))
+        nav_row.append(InlineKeyboardButton(text="⬅️ Назад", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx - 1).pack()))
     if opt_idx < len(options) - 1:
-        nav_row.append(InlineKeyboardButton(text="След. ➡️", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx + 1).pack()))
+        nav_row.append(InlineKeyboardButton(text="Далее ➡️", callback_data=PollAction(action="opt", poll_id=poll_id, page=opt_idx + 1).pack()))
     if nav_row:
         rows.append(nav_row)
 
     rows.append([
-        InlineKeyboardButton(text="📋 К карточке опроса", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+        InlineKeyboardButton(text="📋 К карточке", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
         InlineKeyboardButton(text="📊 Итоги", callback_data=PollAction(action="res", poll_id=poll_id).pack()),
     ])
 

@@ -1194,13 +1194,45 @@ async def process_activity_deletion(callback: CallbackQuery, callback_data: Conf
 
 # --- ADMIN FLOW: BROADCAST ---
 
-async def _do_broadcast(bot, activity_id: int, source_chat_id: int, source_message_id: int, admin_chat_id: int):
-    """Вспомогательная корутина: делает рассылку и сообщает администратору о результате."""
-    if activity_id == GENERAL_ACTIVITY_ID:
-        # Общие события — рассылаем всем пользователям
-        recipients = await db.get_all_users()
+async def resolve_broadcast_recipients(activity_id: int, target_activity_ids: str | None = None) -> list:
+    """Возвращает уникальный список получателей (дедупликация по telegram_id)."""
+    raw = (target_activity_ids or "").strip().lower()
+    if raw == "all" or activity_id == GENERAL_ACTIVITY_ID:
+        return await db.get_all_users()
+
+    ids: list[int] = []
+    if raw:
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                ids.append(int(part))
     else:
-        recipients = await db.get_activity_subscribers(activity_id)
+        ids = [int(activity_id)]
+
+    seen: set[int] = set()
+    unique: list = []
+    for aid in ids:
+        if aid == GENERAL_ACTIVITY_ID:
+            return await db.get_all_users()
+        subs = await db.get_activity_subscribers(aid)
+        for u in subs:
+            tid = u.get("telegram_id")
+            if tid and int(tid) not in seen:
+                seen.add(int(tid))
+                unique.append(u)
+    return unique
+
+
+async def _do_broadcast(
+    bot,
+    activity_id: int,
+    source_chat_id: int,
+    source_message_id: int,
+    admin_chat_id: int,
+    target_activity_ids: str | None = None,
+):
+    """Вспомогательная корутина: делает рассылку и сообщает администратору о результате."""
+    recipients = await resolve_broadcast_recipients(activity_id, target_activity_ids=target_activity_ids)
 
     total = len(recipients)
 
@@ -1299,6 +1331,7 @@ async def handle_broadcast_now(callback: CallbackQuery, state: FSMContext, callb
     """Немедленно выполняет рассылку."""
     data = await state.get_data()
     activity_id = data['activity_id']
+    target_activity_ids = data.get('target_activity_ids')
     source_chat_id = data['source_chat_id']
     source_message_id = data['source_message_id']
     admin_chat_id = callback.message.chat.id
@@ -1307,7 +1340,14 @@ async def handle_broadcast_now(callback: CallbackQuery, state: FSMContext, callb
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
 
-    await _do_broadcast(callback.bot, activity_id, source_chat_id, source_message_id, admin_chat_id)
+    await _do_broadcast(
+        callback.bot,
+        activity_id,
+        source_chat_id,
+        source_message_id,
+        admin_chat_id,
+        target_activity_ids=target_activity_ids,
+    )
 
 
 @router.message(BroadcastStates.waiting_for_schedule)
@@ -1329,6 +1369,7 @@ async def handle_broadcast_schedule_input(message: Message, state: FSMContext, s
 
     data = await state.get_data()
     activity_id = data['activity_id']
+    target_activity_ids = data.get('target_activity_ids')
     source_chat_id = data['source_chat_id']
     source_message_id = data['source_message_id']
     admin_chat_id = message.chat.id
@@ -1341,6 +1382,7 @@ async def handle_broadcast_schedule_input(message: Message, state: FSMContext, s
         source_message_id=source_message_id,
         admin_chat_id=admin_chat_id,
         scheduled_at=run_dt,
+        target_activity_ids=target_activity_ids,
     )
     job_id = f"broadcast_{broadcast_id}"
     dt_str = run_dt.strftime("%d.%m.%Y в %H:%M")

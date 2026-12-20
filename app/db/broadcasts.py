@@ -18,16 +18,17 @@ class BroadcastRepository(BaseRepository):
         source_message_id: int,
         admin_chat_id: int,
         scheduled_at: datetime,
+        target_activity_ids: str | None = None,
     ) -> int:
         """Сохраняет запланированную рассылку в БД и возвращает её ID."""
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
                     """INSERT INTO scheduled_broadcasts
-                       (activity_id, source_chat_id, source_message_id, admin_chat_id, scheduled_at, status)
-                       VALUES (%s, %s, %s, %s, %s, 'pending')
+                       (activity_id, source_chat_id, source_message_id, admin_chat_id, scheduled_at, status, target_activity_ids)
+                       VALUES (%s, %s, %s, %s, %s, 'pending', %s)
                        RETURNING id""",
-                    (activity_id, source_chat_id, source_message_id, admin_chat_id, scheduled_at),
+                    (activity_id, source_chat_id, source_message_id, admin_chat_id, scheduled_at, target_activity_ids),
                 )
                 row = await cur.fetchone()
                 return row[0] if row else 0

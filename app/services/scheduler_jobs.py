@@ -681,6 +681,7 @@ async def process_scheduled_broadcasts(bot: Bot):
                     b['source_chat_id'],
                     b['source_message_id'],
                     b['admin_chat_id'],
+                    target_activity_ids=b.get('target_activity_ids'),
                 )
                 await db.mark_scheduled_broadcast_status(b['id'], 'sent')
                 logger.info(f"Scheduled broadcast #{b['id']} sent successfully.")

@@ -119,7 +119,7 @@ async def get_welcome_bonus_setting_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_edit_message"], callback_data=SettingsAction(action="edit_bonus_message").pack()))
     builder.row(InlineKeyboardButton(text="🏦 Источник бонусов", callback_data=SettingsAction(action="menu_bonus_source").pack()))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_finance").pack()))
     return builder.as_markup()
 
 def confirm_delete_keyboard(item_type: str, item_id: int) -> InlineKeyboardMarkup:
@@ -640,49 +640,151 @@ def get_weekday_keyboard(selected_weekdays: list[int] = None) -> InlineKeyboardM
     return builder.as_markup()
 
 async def get_settings_keyboard() -> InlineKeyboardMarkup:
-    """Создает компактную 2-колоночную клавиатуру главного меню настроек (4 ряда по 2 кнопки)."""
+    """Компактное главное меню настроек: Финансы, Рассылки, Шаблоны, Топики, Опции."""
     builder = InlineKeyboardBuilder()
-    # 1. Демерредж и Шаблоны (в один ряд)
     builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_demurrage"], callback_data=SettingsAction(action="menu_demurrage").pack()),
+        InlineKeyboardButton(text="💰 Финансы", callback_data=SettingsAction(action="menu_finance").pack()),
+        InlineKeyboardButton(text="📣 Рассылки", callback_data=SettingsAction(action="menu_broadcasts").pack()),
+    )
+    builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_templates"], callback_data=SettingsAction(action="menu_templates").pack()),
-    )
-
-    # 2. Экономика: Welcome-бонус и Курс обмена (в один ряд)
-    builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_welcome_bonus"], callback_data=SettingsAction(action="set_welcome_bonus").pack()),
-        InlineKeyboardButton(text=LEXICON_RU["btn_exchange_rate"], callback_data=SettingsAction(action="set_exchange_rate").pack()),
-    )
-
-    # 3. Поощрения и Топики (в один ряд)
-    builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_menu_topics"], callback_data=SettingsAction(action="menu_topics").pack()),
     )
+    builder.row(
+        InlineKeyboardButton(text="⚙️ Опции", callback_data=SettingsAction(action="menu_options").pack()),
+    )
+    return builder.as_markup()
 
-    # 4. Источник бонусов и Инвайты (в один ряд)
+
+def get_finance_settings_keyboard() -> InlineKeyboardMarkup:
+    """Подменю «💰 Финансы»: демерредж, курс, welcome-бонус, источник бонусов, поощрения."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_demurrage"], callback_data=SettingsAction(action="menu_demurrage").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_exchange_rate"], callback_data=SettingsAction(action="set_exchange_rate").pack()),
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_welcome_bonus"], callback_data=SettingsAction(action="set_welcome_bonus").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()),
+    )
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_tag_rules"], callback_data=SettingsAction(action="menu_tag_rules").pack()),
+    )
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    return builder.as_markup()
+
+
+async def get_options_settings_keyboard() -> InlineKeyboardMarkup:
+    """Подменю «⚙️ Опции»: переключатели режимов (инвайты, предоплата и будущие флаги)."""
     from app.database import db
+    builder = InlineKeyboardBuilder()
+
     closed_flag = str(await db.get_setting("closed_club_enabled", "1")).strip().lower()
     is_closed = closed_flag in ("1", "true", "yes")
     closed_btn_text = LEXICON_RU["btn_closed_club_on"] if is_closed else LEXICON_RU["btn_closed_club_off"]
     builder.row(
-        InlineKeyboardButton(text=LEXICON_RU["btn_menu_bonus_source"], callback_data=SettingsAction(action="menu_bonus_source").pack()),
         InlineKeyboardButton(
             text=closed_btn_text,
-            callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack()
-        ),
+            callback_data=SettingsAction(action="toggle_closed_club", enabled=not is_closed).pack(),
+        )
     )
 
-    # 5. Предоплата (абонементы на активности и оплата событий сразу)
     prepay_flag = str(await db.get_setting("prepayment_enabled", "0")).strip().lower()
     is_prepay_on = prepay_flag in ("1", "true", "yes")
     prepay_btn_text = LEXICON_RU["btn_prepayment_on"] if is_prepay_on else LEXICON_RU["btn_prepayment_off"]
     builder.row(
         InlineKeyboardButton(
             text=prepay_btn_text,
-            callback_data=SettingsAction(action="toggle_prepayment", enabled=not is_prepay_on).pack()
-        ),
+            callback_data=SettingsAction(action="toggle_prepayment", enabled=not is_prepay_on).pack(),
+        )
     )
+
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    return builder.as_markup()
+
+
+def get_broadcasts_settings_keyboard(
+    digest_enabled: bool = False,
+    weekday_label: str = "Пн",
+    time_label: str = "09:00",
+) -> InlineKeyboardMarkup:
+    """Подменю «📣 Рассылки»: рассылка всем / по активностям + еженедельная афиша событий."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="✉️ Новая рассылка (всем / по активностям)",
+            callback_data=SettingsAction(action="menu_bc_picker").pack(),
+        )
+    )
+    toggle_label = (
+        "🔔 Авто-афиша событий: ВКЛ"
+        if digest_enabled
+        else "🔕 Авто-афиша событий: ВЫКЛ"
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=toggle_label,
+            callback_data=SettingsAction(action="toggle_events_digest", enabled=not digest_enabled).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=f"🗓 День и время афиши: {weekday_label}, {time_label} МСК",
+            callback_data=SettingsAction(action="menu_digest_schedule").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="🚀 Опубликовать афишу сейчас",
+            callback_data=SettingsAction(action="post_digest_now").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=LEXICON_RU["btn_edit_digest_template"],
+            callback_data=SettingsAction(action="edit_digest_template").pack(),
+        )
+    )
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    return builder.as_markup()
+
+
+def get_broadcast_picker_keyboard(
+    activities: list,
+    selected_ids: set,
+    select_all: bool,
+    recipient_count: int,
+) -> InlineKeyboardMarkup:
+    """Клавиатура выбора получателей рассылки: все пользователи или одна/несколько активностей."""
+    builder = InlineKeyboardBuilder()
+    all_mark = "✅ " if select_all else "⬜ "
+    builder.row(
+        InlineKeyboardButton(
+            text=f"{all_mark}👥 Всем пользователям бота",
+            callback_data=SettingsAction(action="bc_all").pack(),
+        )
+    )
+    for act in activities:
+        aid = int(act["id"])
+        is_sel = (not select_all) and (aid in selected_ids)
+        mark = "✅ " if is_sel else "⬜ "
+        name = str(act["name"])
+        if len(name) > 36:
+            name = name[:33] + "…"
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{mark}{name}",
+                callback_data=SettingsAction(action=f"bc_act_{aid}").pack(),
+            )
+        )
+    if select_all or selected_ids:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"➡️ Далее ({recipient_count} чел.)",
+                callback_data=SettingsAction(action="bc_next").pack(),
+            )
+        )
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_broadcasts").pack()))
     return builder.as_markup()
 
 
@@ -724,7 +826,7 @@ def get_bonus_source_settings_keyboard(current_mode: str = "stepwise") -> Inline
                 callback_data=SettingsAction(action=f"set_bonus_source_{key}").pack(),
             )
         )
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_finance").pack()))
     return builder.as_markup()
 
 
@@ -733,31 +835,8 @@ def get_topics_settings_keyboard(
     weekday_label: str = "Пн",
     time_label: str = "09:00",
 ) -> InlineKeyboardMarkup:
-    """Создает клавиатуру настроек топиков и еженедельной афиши событий."""
+    """Создает клавиатуру привязки/сброса топиков группы (афиша и расписание перенесены в «📣 Рассылки»)."""
     builder = InlineKeyboardBuilder()
-    toggle_label = (
-        "🔔 Авто-афиша событий: ВКЛ"
-        if digest_enabled
-        else "🔕 Авто-афиша событий: ВЫКЛ"
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text=toggle_label,
-            callback_data=SettingsAction(action="toggle_events_digest", enabled=not digest_enabled).pack(),
-        )
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text=f"🗓 День и время: {weekday_label}, {time_label} МСК",
-            callback_data=SettingsAction(action="menu_digest_schedule").pack(),
-        )
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="🚀 Опубликовать и закрепить сейчас",
-            callback_data=SettingsAction(action="post_digest_now").pack(),
-        )
-    )
     builder.row(
         InlineKeyboardButton(
             text="❌ Сбросить топик Маркета",
@@ -772,6 +851,12 @@ def get_topics_settings_keyboard(
         InlineKeyboardButton(
             text="❌ Сбросить топик Знакомства",
             callback_data=SettingsAction(action="reset_welcome_thread").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="📣 Перейти в «Рассылки» (расписание афиши)",
+            callback_data=SettingsAction(action="menu_broadcasts").pack(),
         )
     )
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
@@ -805,7 +890,7 @@ def get_digest_schedule_keyboard(current_weekday: int = 0) -> InlineKeyboardMark
             callback_data=SettingsAction(action="prompt_digest_time").pack(),
         )
     )
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_topics").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_broadcasts").pack()))
     return builder.as_markup()
 
 async def get_demurrage_settings_keyboard(is_enabled: bool) -> InlineKeyboardMarkup:
@@ -822,7 +907,7 @@ async def get_demurrage_settings_keyboard(is_enabled: bool) -> InlineKeyboardMar
         InlineKeyboardButton(text=toggle_text, callback_data=toggle_callback),
         InlineKeyboardButton(text=LEXICON_RU["btn_demurrage_rate"], callback_data=SettingsAction(action="set_demurrage_rate").pack())
     )
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_finance").pack()))
     return builder.as_markup()
 
 

@@ -174,6 +174,20 @@ class ConnectionManager(BaseRepository):
                 """)
                 await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_rankings_poll_voter ON mj_poll_rankings (poll_id, voter_telegram_id)")
 
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS scheduled_broadcasts (
+                        id SERIAL PRIMARY KEY,
+                        activity_id INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+                        source_chat_id BIGINT NOT NULL,
+                        source_message_id BIGINT NOT NULL,
+                        admin_chat_id BIGINT NOT NULL,
+                        scheduled_at TIMESTAMPTZ NOT NULL,
+                        status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                await cur.execute("ALTER TABLE scheduled_broadcasts ADD COLUMN IF NOT EXISTS target_activity_ids TEXT DEFAULT NULL")
+
                 # Безопасность Supabase: включаем RLS на всех таблицах public (в т.ч. созданных выше)
                 # и отзываем публичные права PostgREST (anon / authenticated), не затрагивая роль бота (postgres).
                 await cur.execute("""

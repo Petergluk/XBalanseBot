@@ -554,6 +554,81 @@ async def cmd_remove_admin(message: Message):
 
 # --- SETTINGS MANAGEMENT ---
 
+async def _build_broadcasts_settings_view(extra_note: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    from app.services.events_digest import WEEKDAYS_FULL_RU, WEEKDAYS_SHORT_RU
+    from app.keyboards import get_broadcasts_settings_keyboard
+    digest_thread_id = await db.get_setting("events_digest_thread_id", "0")
+    digest_topic_status = (
+        f"ID {digest_thread_id} (привязан ✅)"
+        if digest_thread_id and str(digest_thread_id) != "0"
+        else "Общий чат (General)"
+    )
+    digest_enabled = (await db.get_setting("events_digest_enabled", "0")) == "1"
+    digest_status = "Включена ✅" if digest_enabled else "Выключена 🔕"
+    weekday_raw = await db.get_setting("events_digest_weekday", "0")
+    hour_raw = await db.get_setting("events_digest_hour", "9")
+    minute_raw = await db.get_setting("events_digest_minute", "0")
+    wd = int(weekday_raw) if str(weekday_raw).isdigit() and 0 <= int(weekday_raw) <= 6 else 0
+    hh = int(hour_raw) if str(hour_raw).isdigit() and 0 <= int(hour_raw) <= 23 else 9
+    mm = int(minute_raw) if str(minute_raw).isdigit() and 0 <= int(minute_raw) <= 59 else 0
+    digest_schedule = f"{WEEKDAYS_FULL_RU[wd]}, {hh:02d}:{mm:02d} МСК"
+    text = (
+        "📣 <b>Рассылки</b>\n\n"
+        "• <b>Рассылка пользователям</b> — отправьте сообщение всем участникам бота или подписчикам одной/нескольких активностей (сейчас или по времени).\n"
+        f"• <b>Авто-афиша событий:</b> {digest_status}\n"
+        f"• <b>Расписание афиши:</b> {digest_schedule}\n"
+        f"• <b>Топик афиши:</b> {digest_topic_status}\n"
+        "<i>(Чтобы привязать другой топик, отправьте в нём <code>/set_digest_thread</code>.)</i>"
+    )
+    if extra_note:
+        text += extra_note
+    kb = get_broadcasts_settings_keyboard(
+        digest_enabled=digest_enabled,
+        weekday_label=WEEKDAYS_SHORT_RU[wd],
+        time_label=f"{hh:02d}:{mm:02d}",
+    )
+    return text, kb
+
+
+async def _build_bc_picker_view(state: FSMContext) -> tuple[str, InlineKeyboardMarkup, int]:
+    from app.config import GENERAL_ACTIVITY_ID
+    from app.keyboards import get_broadcast_picker_keyboard
+    from app.handlers.activity_handlers import resolve_broadcast_recipients
+    data = await state.get_data()
+    select_all = bool(data.get("bc_select_all", False))
+    selected_ids = {int(x) for x in (data.get("bc_selected_ids") or [])}
+    all_acts = await db.get_all_activities()
+    acts = [a for a in all_acts if int(a["id"]) != int(GENERAL_ACTIVITY_ID)]
+    valid_ids = {int(a["id"]) for a in acts}
+    selected_ids = selected_ids & valid_ids
+
+    if select_all:
+        recipients = await resolve_broadcast_recipients(GENERAL_ACTIVITY_ID, "all")
+        target_desc = "всем пользователям бота"
+    elif selected_ids:
+        sorted_ids = sorted(selected_ids)
+        target_str = ",".join(str(x) for x in sorted_ids)
+        recipients = await resolve_broadcast_recipients(sorted_ids[0], target_str)
+        target_desc = f"подписчикам выбранных активностей ({len(sorted_ids)} шт.)"
+    else:
+        recipients = []
+        target_desc = "получатели пока не выбраны"
+
+    count = len(recipients)
+    text = (
+        "✉️ <b>Новая рассылка</b>\n\n"
+        "Выберите получателей: <b>всем пользователям</b> либо отметьте одну или несколько активностей (повторные сообщения исключаются автоматически).\n\n"
+        f"Выбрано: <b>{target_desc}</b> — <b>{count}</b> чел."
+    )
+    kb = get_broadcast_picker_keyboard(
+        activities=acts,
+        selected_ids=selected_ids,
+        select_all=select_all,
+        recipient_count=count,
+    )
+    return text, kb, count
+
+
 async def _build_topics_settings_view(extra_note: str = "") -> tuple[str, InlineKeyboardMarkup]:
     from app.services.events_digest import WEEKDAYS_FULL_RU, WEEKDAYS_SHORT_RU
     from app.keyboards import get_topics_settings_keyboard
@@ -699,11 +774,111 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             )
         elif action in template_actions:
             kb = get_back_to_settings_keyboard(setting_action=action, back_action="menu_templates")
+        elif action in ("set_exchange_rate", "set_demurrage_rate", "set_welcome_bonus"):
+            kb = get_back_to_settings_keyboard(setting_action=action, back_action="menu_finance")
         else:
             kb = get_back_to_settings_keyboard(setting_action=action)
 
         await callback.message.edit_text(prompt_text, reply_markup=kb, parse_mode="HTML")
         await callback.answer()
+    elif action == "menu_finance":
+        await state.clear()
+        from app.keyboards import get_finance_settings_keyboard
+        await callback.message.edit_text(
+            "💰 <b>Финансы и экономика</b>\n\nВыберите раздел для настройки:",
+            reply_markup=get_finance_settings_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+
+    elif action == "menu_options":
+        await state.clear()
+        from app.keyboards import get_options_settings_keyboard
+        await callback.message.edit_text(
+            "⚙️ <b>Опции</b>\n\nВключение и выключение дополнительных режимов бота:",
+            reply_markup=await get_options_settings_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+
+    elif action == "menu_broadcasts":
+        await state.clear()
+        text, kb = await _build_broadcasts_settings_view()
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        await callback.answer()
+
+    elif action == "menu_bc_picker":
+        await state.clear()
+        await state.update_data(bc_select_all=False, bc_selected_ids=[])
+        text, kb, _ = await _build_bc_picker_view(state)
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        await callback.answer()
+
+    elif action == "bc_all":
+        data = await state.get_data()
+        cur = bool(data.get("bc_select_all", False))
+        await state.update_data(bc_select_all=not cur, bc_selected_ids=[])
+        text, kb, _ = await _build_bc_picker_view(state)
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        await callback.answer()
+
+    elif action.startswith("bc_act_"):
+        raw_id = action.replace("bc_act_", "").strip()
+        if raw_id.isdigit():
+            aid = int(raw_id)
+            data = await state.get_data()
+            selected = {int(x) for x in (data.get("bc_selected_ids") or [])}
+            if aid in selected:
+                selected.remove(aid)
+            else:
+                selected.add(aid)
+            await state.update_data(bc_select_all=False, bc_selected_ids=sorted(selected))
+        text, kb, _ = await _build_bc_picker_view(state)
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        await callback.answer()
+
+    elif action == "bc_next":
+        from app.config import GENERAL_ACTIVITY_ID
+        from app.states import BroadcastStates
+        data = await state.get_data()
+        select_all = bool(data.get("bc_select_all", False))
+        selected_ids = sorted({int(x) for x in (data.get("bc_selected_ids") or [])})
+        _, _, count = await _build_bc_picker_view(state)
+        if not select_all and not selected_ids:
+            await callback.answer("Выберите хотя бы одну активность или «Всем».", show_alert=True)
+            return
+        if count == 0:
+            await callback.answer("Среди выбранных получателей пока нет ни одного пользователя.", show_alert=True)
+            return
+
+        if select_all:
+            bc_activity_id = int(GENERAL_ACTIVITY_ID)
+            target_str = "all"
+            bc_label = "Всем пользователям бота"
+        else:
+            bc_activity_id = selected_ids[0]
+            target_str = ",".join(str(x) for x in selected_ids)
+            all_acts = await db.get_all_activities()
+            act_map = {int(a["id"]): a["name"] for a in all_acts}
+            names = [act_map.get(x, f"#{x}") for x in selected_ids]
+            bc_label = ", ".join(names)
+
+        await state.set_state(BroadcastStates.waiting_for_message)
+        await state.update_data(
+            activity_id=bc_activity_id,
+            target_activity_ids=target_str,
+            activity_name=bc_label,
+            subscriber_count=count,
+        )
+        await callback.message.edit_text(
+            LEXICON_RU["msg_broadcast_ask_message"].format(
+                activity_name=bc_label,
+                count=count,
+            ),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+
     elif action == "menu_templates":
         await state.clear()
         from app.keyboards import get_templates_settings_keyboard
@@ -743,7 +918,7 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
     elif action == "toggle_events_digest":
         is_on = callback_data.enabled
         await db.set_setting("events_digest_enabled", "1" if is_on else "0")
-        text, kb = await _build_topics_settings_view()
+        text, kb = await _build_broadcasts_settings_view()
         await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
         await callback.answer("🔔 Авто-афиша включена!" if is_on else "🔕 Авто-афиша выключена.")
 
@@ -792,7 +967,7 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             mm = int(hhmm[2:])
             await db.set_setting("events_digest_hour", str(hh))
             await db.set_setting("events_digest_minute", str(mm))
-            text, kb = await _build_topics_settings_view()
+            text, kb = await _build_broadcasts_settings_view()
             await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
             await callback.answer(f"✅ Время публикации: {hh:02d}:{mm:02d} МСК")
         else:
@@ -975,8 +1150,12 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
     elif action == "toggle_closed_club":
         is_on = bool(callback_data.enabled)
         await db.set_setting("closed_club_enabled", "1" if is_on else "0")
-        keyboard = await get_settings_keyboard()
-        await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
+        from app.keyboards import get_options_settings_keyboard
+        await callback.message.edit_text(
+            "⚙️ <b>Опции</b>\n\nВключение и выключение дополнительных режимов бота:",
+            reply_markup=await get_options_settings_keyboard(),
+            parse_mode="HTML",
+        )
         await callback.answer(
             "🔒 Закрытый режим включён (вход только по одноразовым инвайтам)"
             if is_on
@@ -986,8 +1165,12 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
     elif action == "toggle_prepayment":
         is_on = bool(callback_data.enabled)
         await db.set_setting("prepayment_enabled", "1" if is_on else "0")
-        keyboard = await get_settings_keyboard()
-        await callback.message.edit_text(LEXICON_RU["msg_admin_settings_menu"], reply_markup=keyboard, parse_mode="HTML")
+        from app.keyboards import get_options_settings_keyboard
+        await callback.message.edit_text(
+            "⚙️ <b>Опции</b>\n\nВключение и выключение дополнительных режимов бота:",
+            reply_markup=await get_options_settings_keyboard(),
+            parse_mode="HTML",
+        )
         await callback.answer(
             "💳 Предоплата включена: доступны абонементы в активностях и оплата событий сразу."
             if is_on
@@ -1119,7 +1302,7 @@ async def process_digest_time_input(message: Message, state: FSMContext):
     await db.set_setting("events_digest_hour", str(hh))
     await db.set_setting("events_digest_minute", str(mm))
     await state.clear()
-    text, kb = await _build_topics_settings_view(
+    text, kb = await _build_broadcasts_settings_view(
         extra_note=f"\n\n✅ <b>Время публикации обновлено:</b> {hh:02d}:{mm:02d} МСК."
     )
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
@@ -1313,7 +1496,7 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery, override_del_min: 
         )
         builder.row(*preset_btns)
         builder.row(InlineKeyboardButton(text="➕ Добавить правило", callback_data="add_tag_rule_btn"))
-        builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=SettingsAction(action="back_to_settings").pack()))
+        builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_finance").pack()))
         if isinstance(target, Message):
             await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         elif isinstance(target, CallbackQuery):
@@ -1354,7 +1537,7 @@ async def cmd_list_tag_rules(target: Message | CallbackQuery, override_del_min: 
         )
     builder.row(*preset_btns)
     builder.row(InlineKeyboardButton(text="➕ Добавить правило", callback_data="add_tag_rule_btn"))
-    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=SettingsAction(action="back_to_settings").pack()))
+    builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="menu_finance").pack()))
 
     if isinstance(target, Message):
         await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")

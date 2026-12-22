@@ -65,6 +65,7 @@ class ActivityEditStates(StatesGroup):
     waiting_for_new_name = State()
     waiting_for_new_description = State()
     waiting_for_new_end_date = State()
+    waiting_for_new_photo = State()
 
 class EventCreationStates(StatesGroup):
     """
@@ -102,6 +103,7 @@ class EventEditStates(StatesGroup):
     waiting_for_new_access_mode = State()
     waiting_for_new_single_cost = State()
     waiting_for_new_link = State()
+    waiting_for_new_photo = State()
     waiting_for_new_reminder_time = State()
     waiting_for_new_reminder_text = State()
     waiting_for_override_time = State()

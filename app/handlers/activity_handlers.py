@@ -52,6 +52,15 @@ from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
     EventScheduleOverrideAction, ConfirmDeleteAction, PrepayAction
 )
+from app.services.media_cards import (
+    TELEGRAM_CAPTION_LIMIT,
+    CAPTION_SAFE_LIMIT,
+    caption_overflow_warning,
+    caption_plain_length,
+    effective_event_photo_id,
+    safe_edit_or_replace_text,
+    send_or_edit_media_card,
+)
 from app.utils import (
     is_admin, format_amount, get_next_run_time, get_next_run_info,
     get_recurring_occurrence_entries, format_weekdays, format_weekdays_full,
@@ -117,7 +126,7 @@ async def show_activities_list(target: Message | CallbackQuery):
     elif isinstance(target, CallbackQuery):
         try:
             if target.message:
-                await target.message.edit_text(explanation_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit_or_replace_text(target, explanation_text, reply_markup=keyboard, parse_mode="HTML")
         except TelegramBadRequest as e:
             logger.debug(f"Message not modified on show_activities_list: {e}")
         await target.answer()
@@ -222,9 +231,16 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
         pass_sessions=pass_sessions,
     )
 
+    activity_photo_id = activity.get("photo_id")
     if isinstance(target, CallbackQuery):
         try:
-            await message_to_use.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+            await send_or_edit_media_card(
+                target,
+                text,
+                reply_markup=keyboard,
+                photo_id=activity_photo_id,
+                parse_mode="HTML",
+            )
         except TelegramBadRequest as e:
             logger.warning(f"Message not modified on activity selection: {e}")
         finally:
@@ -232,8 +248,14 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
                 await target.answer()
             except Exception:
                 pass
-    else: # Is a Message
-        await message_to_use.answer(text, reply_markup=keyboard, parse_mode="HTML")
+    else:
+        await send_or_edit_media_card(
+            message_to_use,
+            text,
+            reply_markup=keyboard,
+            photo_id=activity_photo_id,
+            parse_mode="HTML",
+        )
 
 
 # --- USER FLOW ---
@@ -315,7 +337,7 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
         kb.row(InlineKeyboardButton(text="⬅️ Назад к активности", callback_data=ActivityAction(action="view", activity_id=event['activity_id']).pack()))
 
         if isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+            await safe_edit_or_replace_text(target, text, reply_markup=kb.as_markup(), parse_mode="HTML")
             try:
                 await target.answer()
             except Exception:
@@ -541,9 +563,16 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             )
 
     full_text = "\n".join(text_parts)
+    event_photo_id = effective_event_photo_id(event)
     if isinstance(target, CallbackQuery):
         try:
-            await target.message.edit_text(full_text, reply_markup=keyboard, parse_mode="HTML")
+            await send_or_edit_media_card(
+                target,
+                full_text,
+                reply_markup=keyboard,
+                photo_id=event_photo_id,
+                parse_mode="HTML",
+            )
         except TelegramBadRequest as e:
             logger.warning(f"Message not modified on event selection: {e}")
         finally:
@@ -552,7 +581,13 @@ async def show_event_card(target: Message | CallbackQuery, event_id: int):
             except Exception:
                 pass
     else:
-        await target.answer(full_text, reply_markup=keyboard, parse_mode="HTML")
+        await send_or_edit_media_card(
+            target,
+            full_text,
+            reply_markup=keyboard,
+            photo_id=event_photo_id,
+            parse_mode="HTML",
+        )
 
 @router.callback_query(ActivityAction.filter(F.action == "unsubscribe_confirm"))
 async def process_unsubscribe_confirm(callback: CallbackQuery, callback_data: ActivityAction):
@@ -576,7 +611,8 @@ async def process_unsubscribe_confirm(callback: CallbackQuery, callback_data: Ac
             callback_data=ActivityAction(action="view", activity_id=activity_id).pack()
         )
     )
-    await callback.message.edit_text(
+    await safe_edit_or_replace_text(
+        callback,
         LEXICON_RU["msg_unsubscribe_confirm"].format(activity_name=activity['name']),
         reply_markup=builder.as_markup(),
         parse_mode="HTML"
@@ -747,7 +783,7 @@ async def show_activity_pass_menu(callback: CallbackQuery, callback_data: Prepay
         text += f"\n\n✅ <i>У вас уже достигнут максимум ({MAX_PASS_SESSIONS} предоплаченных занятий).</i>"
 
     kb.row(InlineKeyboardButton(text="⬅️ Назад к активности", callback_data=ActivityAction(action="view", activity_id=activity_id).pack()))
-    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -802,7 +838,7 @@ async def confirm_activity_pass_purchase(callback: CallbackQuery, callback_data:
             callback_data=PrepayAction(action="act_menu", target_id=activity_id).pack(),
         )
     )
-    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -939,7 +975,7 @@ async def confirm_event_prepayment(callback: CallbackQuery, callback_data: Prepa
             callback_data=EventAction(action="view_in_activity", event_id=event_id).pack(),
         )
     )
-    await callback.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -1101,8 +1137,10 @@ async def show_activity_edit_menu(callback: CallbackQuery, callback_data: Activi
         return
 
     text = LEXICON_RU["msg_activity_edit_menu"].format(activity_name=activity['name'])
-    keyboard = get_activity_edit_menu_keyboard(activity_id)
-    await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+    if activity.get("photo_id"):
+        text += "\n\n🖼 <i>Обложка установлена. Лимит подписи к фото в Telegram — 1024 символа.</i>"
+    keyboard = get_activity_edit_menu_keyboard(activity_id, has_photo=bool(activity.get("photo_id")))
+    await safe_edit_or_replace_text(callback, text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 
 @router.callback_query(ActivityEditAction.filter(F.action.in_({"name", "description"})))
@@ -1128,8 +1166,15 @@ async def start_edit_activity_field(callback: CallbackQuery, state: FSMContext, 
 
     prompt_text, new_state, current_value = prompts[field]
     await state.set_state(new_state)
-    await callback.message.edit_text(
-        f"{prompt_text.format(current_value=html.escape(current_value or ''))}",
+    out_text = f"{prompt_text.format(current_value=html.escape(current_value or ''))}"
+    if field == "description" and activity.get("photo_id"):
+        out_text += (
+            f"\n\nℹ️ <i>У этой активности есть обложка. В Telegram подпись к фото ограничена "
+            f"{TELEGRAM_CAPTION_LIMIT} символами — если карточка станет длиннее, она покажется без картинки.</i>"
+        )
+    await safe_edit_or_replace_text(
+        callback,
+        out_text,
         reply_markup=get_cancel_dialog_keyboard(),
         parse_mode="HTML"
     )
@@ -1152,8 +1197,78 @@ async def update_activity_description(message: Message, state: FSMContext):
     activity_id = data['activity_id']
     await db.update_activity(activity_id, description=message.text)
     await state.clear()
-    await message.answer(LEXICON_RU["msg_activity_description_updated"])
+    updated_msg = LEXICON_RU["msg_activity_description_updated"]
+    act = await db.get_activity(activity_id)
+    if act and act.get("photo_id"):
+        plain_len = caption_plain_length(message.text or "")
+        if plain_len > CAPTION_SAFE_LIMIT - 120:
+            updated_msg += "\n\n" + caption_overflow_warning(plain_len)
+    await message.answer(updated_msg, parse_mode="HTML")
     await _send_activity_details_message(message, activity_id)
+
+
+@router.callback_query(ActivityEditAction.filter(F.action == "photo"))
+async def start_edit_activity_photo(callback: CallbackQuery, state: FSMContext, callback_data: ActivityEditAction):
+    """Запрашивает новую обложку (фото) для активности."""
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    activity_id = callback_data.activity_id
+    activity = await db.get_activity(activity_id)
+    if not activity:
+        await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+        return
+    await state.set_state(ActivityEditStates.waiting_for_new_photo)
+    await state.update_data(activity_id=activity_id)
+    prompt = (
+        f"🖼 <b>Обложка для активности «{html.escape(activity['name'])}»</b>\n\n"
+        f"Отправьте картинку (как фото, не файлом). Она также будет использоваться "
+        f"по умолчанию для событий внутри этой активности, если у них нет своей обложки.\n\n"
+        f"ℹ️ <i>Помните о лимите Telegram: подпись к фото — не более {TELEGRAM_CAPTION_LIMIT} символов.</i>"
+    )
+    await safe_edit_or_replace_text(callback, prompt, reply_markup=get_cancel_dialog_keyboard(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(ActivityEditStates.waiting_for_new_photo, F.photo)
+async def update_activity_photo(message: Message, state: FSMContext):
+    """Сохраняет загруженную обложку активности и показывает обновлённую карточку."""
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    activity_id = data["activity_id"]
+    photo_id = message.photo[-1].file_id
+    await db.update_activity(activity_id, photo_id=photo_id)
+    await state.clear()
+    act = await db.get_activity(activity_id)
+    note = "✅ Обложка активности сохранена."
+    if act:
+        approx_len = caption_plain_length(f"{act.get('name') or ''}\n\n{act.get('description') or ''}") + 60
+        if approx_len > CAPTION_SAFE_LIMIT:
+            note += "\n\n" + caption_overflow_warning(approx_len)
+    await message.answer(note, parse_mode="HTML")
+    await _send_activity_details_message(message, activity_id)
+
+
+@router.message(ActivityEditStates.waiting_for_new_photo)
+async def update_activity_photo_invalid(message: Message):
+    await message.answer(
+        "Пожалуйста, отправьте именно картинку (как фото, не документом) или нажмите «Отмена».",
+        reply_markup=get_cancel_dialog_keyboard(),
+    )
+
+
+@router.callback_query(ActivityEditAction.filter(F.action == "photo_del"))
+async def delete_activity_photo(callback: CallbackQuery, callback_data: ActivityEditAction):
+    """Удаляет обложку активности."""
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    activity_id = callback_data.activity_id
+    await db.update_activity(activity_id, photo_id=None)
+    await callback.answer("Обложка удалена")
+    await _send_activity_details_message(callback, activity_id)
 
 @router.callback_query(ActivityEditAction.filter(F.action == "delete_confirm"))
 async def confirm_activity_deletion(callback: CallbackQuery, callback_data: ActivityEditAction):
@@ -1168,9 +1283,10 @@ async def confirm_activity_deletion(callback: CallbackQuery, callback_data: Acti
         await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit_or_replace_text(
+        callback,
         LEXICON_RU["msg_activity_delete_confirm"].format(activity_name=activity['name']),
-        reply_markup=confirm_delete_keyboard("activity", activity_id), # Используем новую фабрику
+        reply_markup=confirm_delete_keyboard("activity", activity_id),
         parse_mode="HTML"
     )
     await callback.answer()
@@ -1187,7 +1303,7 @@ async def process_activity_deletion(callback: CallbackQuery, callback_data: Conf
 
     await db.delete_activity(activity_id)
     logger.warning(f"Admin {callback.from_user.id} deleted activity {activity_id}: {activity['name']}")
-    await callback.message.edit_text(LEXICON_RU["msg_activity_deleted"].format(activity_name=activity['name']))
+    await safe_edit_or_replace_text(callback, LEXICON_RU["msg_activity_deleted"].format(activity_name=activity['name']))
     await show_activities_list(callback)
     await callback.answer()
 

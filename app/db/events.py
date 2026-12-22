@@ -46,6 +46,7 @@ class EventRepository(BaseRepository):
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("""
                     SELECT e.*, a.name as activity_name, a.description as activity_description,
+                           a.photo_id as activity_photo_id,
                            COALESCE(e.allow_manual_registration, a.allow_manual_registration, FALSE) as allow_manual_registration
                     FROM events e JOIN activities a ON e.activity_id = a.id
                     WHERE e.is_active = TRUE
@@ -58,6 +59,7 @@ class EventRepository(BaseRepository):
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("""
                     SELECT e.*, a.name as activity_name, a.description as activity_description,
+                           a.photo_id as activity_photo_id,
                            COALESCE(e.allow_manual_registration, a.allow_manual_registration, FALSE) as allow_manual_registration
                     FROM events e JOIN activities a ON e.activity_id = a.id
                     WHERE e.id = %s
@@ -83,7 +85,7 @@ class EventRepository(BaseRepository):
             'activity_id', 'name', 'description', 'event_type', 'cost',
             'allow_manual_registration', 'single_cost',
             'link', 'reminder_time', 'reminder_text', 'created_by',
-            'event_date', 'weekday', 'event_time', 'end_date', 'last_run', 'is_active'
+            'event_date', 'weekday', 'event_time', 'end_date', 'last_run', 'is_active', 'photo_id'
         }
         filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_columns}
         if not filtered_kwargs:
@@ -103,7 +105,7 @@ class EventRepository(BaseRepository):
             'activity_id', 'name', 'description', 'event_type', 'cost',
             'allow_manual_registration', 'single_cost',
             'link', 'reminder_time', 'reminder_text', 'created_by',
-            'event_date', 'weekday', 'event_time', 'end_date', 'last_run', 'is_active'
+            'event_date', 'weekday', 'event_time', 'end_date', 'last_run', 'is_active', 'photo_id'
         }
         async with self.pool.connection() as conn:
             fields = []

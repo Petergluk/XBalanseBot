@@ -38,6 +38,14 @@ from app.keyboards import (
     get_schedule_overrides_list_keyboard, get_schedule_override_item_keyboard
 )
 from app.states import EventCreationStates, EventEditStates
+from app.services.media_cards import (
+    TELEGRAM_CAPTION_LIMIT,
+    CAPTION_SAFE_LIMIT,
+    caption_overflow_warning,
+    caption_plain_length,
+    effective_event_photo_id,
+    safe_edit_or_replace_text,
+)
 from app.utils import (is_admin, format_amount, get_next_run_time, format_weekdays, get_recurring_occurrence_entries, parse_reschedule_time, parse_reschedule_datetime, normalize_schedule_overrides, WEEKDAYS_SHORT_RU)
 from app.config import CURRENCY_SYMBOL, SYSTEM_FUND_USER_ID
 from app.lexicon import LEXICON_RU
@@ -88,7 +96,7 @@ async def cmd_event(target: Message | CallbackQuery):
         if isinstance(target, Message):
             await target.answer(text, reply_markup=get_back_to_menu_keyboard())
         elif isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=get_back_to_menu_keyboard())
+            await safe_edit_or_replace_text(target, text, reply_markup=get_back_to_menu_keyboard(), parse_mode="HTML")
         return
 
     now = datetime.now(MOSCOW_TZ)
@@ -117,7 +125,7 @@ async def cmd_event(target: Message | CallbackQuery):
         if isinstance(target, Message):
             await target.answer(text, reply_markup=get_back_to_menu_keyboard())
         elif isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=get_back_to_menu_keyboard())
+            await safe_edit_or_replace_text(target, text, reply_markup=get_back_to_menu_keyboard(), parse_mode="HTML")
         return
 
     keyboard = await get_events_keyboard(this_week_events)
@@ -125,7 +133,7 @@ async def cmd_event(target: Message | CallbackQuery):
     if isinstance(target, Message):
         await target.answer(text, reply_markup=keyboard)
     elif isinstance(target, CallbackQuery):
-        await target.message.edit_text(text, reply_markup=keyboard)
+        await safe_edit_or_replace_text(target, text, reply_markup=keyboard, parse_mode="HTML")
 
 @router.callback_query(EventAction.filter(F.action == "view"))
 async def process_event_selection(callback: CallbackQuery, callback_data: EventAction):
@@ -172,7 +180,8 @@ async def start_event_creation_from_activity(callback: CallbackQuery, state: FSM
     data = await state.get_data()
     message_ids = data.get('message_ids', [callback.message.message_id])
 
-    await callback.message.edit_text(
+    await safe_edit_or_replace_text(
+        callback,
         LEXICON_RU["msg_event_ask_name"],
         reply_markup=get_cancel_dialog_keyboard(),
         parse_mode="HTML"
@@ -772,7 +781,11 @@ async def create_event_from_state(target: CallbackQuery, state: FSMContext, sche
 
 async def _get_event_edit_kb(event_id: int) -> InlineKeyboardMarkup:
     ev = await db.get_event(event_id)
-    return await get_event_edit_keyboard(event_id, is_recurring=bool(ev and ev.get('event_type') == 'recurring'))
+    return await get_event_edit_keyboard(
+        event_id,
+        is_recurring=bool(ev and ev.get('event_type') == 'recurring'),
+        has_own_photo=bool(ev and ev.get('photo_id')),
+    )
 
 @router.callback_query(EventAction.filter(F.action == "edit_menu"))
 async def show_event_edit_menu(callback: CallbackQuery, state: FSMContext, callback_data: EventAction):
@@ -787,8 +800,16 @@ async def show_event_edit_menu(callback: CallbackQuery, state: FSMContext, callb
     await state.update_data(event_id=event_id, activity_id=event['activity_id'])
     event_name = event['name'] or event['activity_name']
     info_text = LEXICON_RU["msg_event_edit_menu"].format(event_name=event_name)
-    keyboard = await get_event_edit_keyboard(event_id, is_recurring=(event.get('event_type') == 'recurring'))
-    await callback.message.edit_text(info_text, reply_markup=keyboard, parse_mode="HTML")
+    if event.get("photo_id"):
+        info_text += "\n\n🖼 <i>У события своя обложка. Лимит подписи к фото — 1024 символа.</i>"
+    elif event.get("activity_photo_id"):
+        info_text += "\n\n🖼 <i>Используется обложка активности (можно загрузить свою для этого события).</i>"
+    keyboard = await get_event_edit_keyboard(
+        event_id,
+        is_recurring=(event.get('event_type') == 'recurring'),
+        has_own_photo=bool(event.get('photo_id')),
+    )
+    await safe_edit_or_replace_text(callback, info_text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 
 @router.callback_query(EventAction.filter(F.action == "delete_confirm"))
@@ -804,7 +825,7 @@ async def confirm_event_deletion(callback: CallbackQuery, callback_data: EventAc
     event_name = event['name'] or event['activity_name']
     text = LEXICON_RU["msg_event_delete_confirm"].format(event_name=event_name)
     keyboard = confirm_delete_keyboard("event", event_id) # Используем новую фабрику
-    await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 
 @router.callback_query(ConfirmDeleteAction.filter(F.item_type == "event"))
@@ -822,7 +843,7 @@ async def process_event_deletion(callback: CallbackQuery, callback_data: Confirm
     remove_event_jobs(event_id, scheduler)
     await db.delete_event(event_id)
     logger.warning(f"Admin {callback.from_user.id} deleted event {event_id}: {event_name}")
-    await callback.message.edit_text(LEXICON_RU["msg_event_deleted"].format(event_name=html.escape(event_name)), reply_markup=get_back_to_menu_keyboard(), parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, LEXICON_RU["msg_event_deleted"].format(event_name=html.escape(event_name)), reply_markup=get_back_to_menu_keyboard(), parse_mode="HTML")
     await callback.answer()
 
 # --- FSM for Event Editing ---
@@ -857,8 +878,15 @@ async def process_edit_event_description(callback: CallbackQuery, state: FSMCont
     await state.set_state(EventEditStates.waiting_for_new_description)
     event = await db.get_event(event_id)
     current_desc = event['description'] or event['activity_description']
-    await callback.message.edit_text(
-        LEXICON_RU["msg_event_edit_description"].format(current_desc=html.escape(current_desc or "")),
+    prompt_text = LEXICON_RU["msg_event_edit_description"].format(current_desc=html.escape(current_desc or ""))
+    if effective_event_photo_id(event):
+        prompt_text += (
+            f"\n\nℹ️ <i>У события есть обложка. В Telegram подпись к фото ограничена "
+            f"{TELEGRAM_CAPTION_LIMIT} символами — если карточка станет длиннее, она покажется без картинки.</i>"
+        )
+    await safe_edit_or_replace_text(
+        callback,
+        prompt_text,
         reply_markup=get_cancel_dialog_keyboard(),
         parse_mode="HTML"
     )
@@ -870,8 +898,83 @@ async def update_event_description(message: Message, state: FSMContext):
     event_id = data['event_id']
     new_desc = message.text if message.text != '.' else None
     await db.update_event(event_id, description=new_desc)
-    await message.answer(LEXICON_RU["msg_event_description_updated"], reply_markup=await _get_event_edit_kb(event_id))
+    note = LEXICON_RU["msg_event_description_updated"]
+    ev = await db.get_event(event_id)
+    if ev and effective_event_photo_id(ev):
+        eff_desc = new_desc if new_desc is not None else (ev.get("activity_description") or "")
+        plain_len = caption_plain_length(eff_desc)
+        if plain_len > CAPTION_SAFE_LIMIT - 200:
+            note += "\n\n" + caption_overflow_warning(plain_len)
+    await message.answer(note, reply_markup=await _get_event_edit_kb(event_id), parse_mode="HTML")
     await state.clear()
+
+
+@router.callback_query(EventEditAction.filter(F.action == "photo"))
+async def process_edit_event_photo(callback: CallbackQuery, state: FSMContext, callback_data: EventEditAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    event_id = callback_data.event_id
+    event = await db.get_event(event_id)
+    if not event:
+        await callback.answer(LEXICON_RU["err_event_not_found"], show_alert=True)
+        return
+    await state.set_state(EventEditStates.waiting_for_new_photo)
+    await state.update_data(event_id=event_id)
+    event_name = event['name'] or event['activity_name']
+    prompt = (
+        f"🖼 <b>Обложка для события «{html.escape(event_name)}»</b>\n\n"
+        f"Отправьте картинку (как фото, не файлом).\n\n"
+        f"ℹ️ <i>Помните о лимите Telegram: подпись к фото — не более {TELEGRAM_CAPTION_LIMIT} символов.</i>"
+    )
+    await safe_edit_or_replace_text(callback, prompt, reply_markup=get_cancel_dialog_keyboard(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(EventEditStates.waiting_for_new_photo, F.photo)
+async def update_event_photo(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    event_id = data['event_id']
+    photo_id = message.photo[-1].file_id
+    await db.update_event(event_id, photo_id=photo_id)
+    await state.clear()
+    ev = await db.get_event(event_id)
+    note = "✅ Обложка события сохранена."
+    if ev:
+        eff_desc = ev.get("description") or ev.get("activity_description") or ""
+        approx_len = caption_plain_length(f"{ev.get('name') or ev.get('activity_name') or ''}\n{eff_desc}") + 180
+        if approx_len > CAPTION_SAFE_LIMIT:
+            note += "\n\n" + caption_overflow_warning(approx_len)
+    from app.handlers.activity_handlers import show_event_card
+    await message.answer(note, parse_mode="HTML")
+    await show_event_card(message, event_id)
+
+
+@router.message(EventEditStates.waiting_for_new_photo)
+async def update_event_photo_invalid(message: Message):
+    await message.answer(
+        "Пожалуйста, отправьте именно картинку (как фото, не документом) или нажмите «Отмена».",
+        reply_markup=get_cancel_dialog_keyboard(),
+    )
+
+
+@router.callback_query(EventEditAction.filter(F.action == "photo_del"))
+async def delete_event_photo(callback: CallbackQuery, callback_data: EventEditAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("❌ У вас нет прав.", show_alert=True)
+        return
+    event_id = callback_data.event_id
+    await db.update_event(event_id, photo_id=None)
+    ev = await db.get_event(event_id)
+    note = "Собственная обложка удалена."
+    if ev and ev.get("activity_photo_id"):
+        note += " Теперь будет показываться обложка активности."
+    await callback.answer(note)
+    from app.handlers.activity_handlers import show_event_card
+    await show_event_card(callback, event_id)
 
 @router.callback_query(EventEditAction.filter(F.action == "schedule"))
 async def process_edit_event_schedule(callback: CallbackQuery, state: FSMContext, callback_data: EventEditAction):
@@ -1418,10 +1521,7 @@ async def _render_eso_list(
         week=week,
     )
     if isinstance(target, CallbackQuery):
-        try:
-            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
-        except TelegramBadRequest:
-            await target.message.answer(text, reply_markup=kb, parse_mode="HTML")
+        await safe_edit_or_replace_text(target, text, reply_markup=kb, parse_mode="HTML")
     else:
         await target.answer(text, reply_markup=kb, parse_mode="HTML")
 
@@ -1480,10 +1580,7 @@ async def _render_eso_item_card(
         status=status,
     )
     if isinstance(target, CallbackQuery):
-        try:
-            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
-        except TelegramBadRequest:
-            await target.message.answer(text, reply_markup=kb, parse_mode="HTML")
+        await safe_edit_or_replace_text(target, text, reply_markup=kb, parse_mode="HTML")
     else:
         await target.answer(text, reply_markup=kb, parse_mode="HTML")
 

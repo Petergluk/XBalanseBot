@@ -72,7 +72,8 @@ class ActivityRepository(BaseRepository):
         name: str = None,
         description: str = None,
         end_date: Any = ...,
-        allow_manual_registration: bool = None
+        allow_manual_registration: bool = None,
+        photo_id: Any = ...,
     ):
         async with self.pool.connection() as conn:
             if name is not None:
@@ -83,6 +84,8 @@ class ActivityRepository(BaseRepository):
                 await conn.execute("UPDATE activities SET end_date = %s WHERE id = %s", (end_date, activity_id))
             if allow_manual_registration is not None:
                 await conn.execute("UPDATE activities SET allow_manual_registration = %s WHERE id = %s", (allow_manual_registration, activity_id))
+            if photo_id is not ...:
+                await conn.execute("UPDATE activities SET photo_id = %s WHERE id = %s", (photo_id, activity_id))
 
     async def delete_activity(self, activity_id: int):
         async with self.pool.connection() as conn:

@@ -188,6 +188,8 @@ class ConnectionManager(BaseRepository):
                 """)
                 await cur.execute("ALTER TABLE scheduled_broadcasts ADD COLUMN IF NOT EXISTS target_activity_ids TEXT DEFAULT NULL")
                 await cur.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fulfilled_at TIMESTAMPTZ DEFAULT NULL")
+                await cur.execute("ALTER TABLE activities ADD COLUMN IF NOT EXISTS photo_id TEXT DEFAULT NULL")
+                await cur.execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS photo_id TEXT DEFAULT NULL")
                 await cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_transactions_purchase_unfulfilled
                     ON transactions (from_user_id, to_user_id, created_at DESC)

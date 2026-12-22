@@ -314,7 +314,7 @@ def get_broadcast_schedule_keyboard(activity_id: int) -> InlineKeyboardMarkup:
     ))
     return builder.as_markup()
 
-def get_activity_edit_menu_keyboard(activity_id: int) -> InlineKeyboardMarkup:
+def get_activity_edit_menu_keyboard(activity_id: int, has_photo: bool = False) -> InlineKeyboardMarkup:
     """
     Создает клавиатуру с опциями редактирования и удаления для конкретной активности.
     """
@@ -323,6 +323,20 @@ def get_activity_edit_menu_keyboard(activity_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=LEXICON_RU["btn_edit_name"], callback_data=ActivityEditAction(action="name", activity_id=activity_id).pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_edit_desc"], callback_data=ActivityEditAction(action="description", activity_id=activity_id).pack())
     )
+    photo_btns = [
+        InlineKeyboardButton(
+            text="🖼 Изменить фото" if has_photo else "🖼 Добавить фото",
+            callback_data=ActivityEditAction(action="photo", activity_id=activity_id).pack(),
+        )
+    ]
+    if has_photo:
+        photo_btns.append(
+            InlineKeyboardButton(
+                text="🗑 Убрать фото",
+                callback_data=ActivityEditAction(action="photo_del", activity_id=activity_id).pack(),
+            )
+        )
+    builder.row(*photo_btns)
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_delete_activity"], callback_data=ActivityEditAction(action="delete_confirm", activity_id=activity_id).pack())
     )
@@ -437,7 +451,7 @@ async def get_event_details_keyboard(event_id: int) -> InlineKeyboardMarkup:
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_events"], callback_data=GeneralAction(action="back_to_events").pack()))
     return builder.as_markup()
 
-async def get_event_edit_keyboard(event_id: int, is_recurring: bool = False) -> InlineKeyboardMarkup:
+async def get_event_edit_keyboard(event_id: int, is_recurring: bool = False, has_own_photo: bool = False) -> InlineKeyboardMarkup:
     """Создает клавиатуру с опциями редактирования для события."""
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -452,6 +466,20 @@ async def get_event_edit_keyboard(event_id: int, is_recurring: bool = False) -> 
         InlineKeyboardButton(text=LEXICON_RU["btn_event_link"], callback_data=EventEditAction(action="link", event_id=event_id).pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_event_reminder"], callback_data=EventEditAction(action="reminder", event_id=event_id).pack())
     )
+    ev_photo_btns = [
+        InlineKeyboardButton(
+            text="🖼 Изменить фото" if has_own_photo else "🖼 Добавить фото",
+            callback_data=EventEditAction(action="photo", event_id=event_id).pack(),
+        )
+    ]
+    if has_own_photo:
+        ev_photo_btns.append(
+            InlineKeyboardButton(
+                text="🗑 Убрать фото",
+                callback_data=EventEditAction(action="photo_del", event_id=event_id).pack(),
+            )
+        )
+    builder.row(*ev_photo_btns)
     if is_recurring:
         builder.row(
             InlineKeyboardButton(

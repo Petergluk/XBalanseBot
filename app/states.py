@@ -110,6 +110,11 @@ class EventEditStates(StatesGroup):
     waiting_for_override_time = State()
     waiting_for_override_datetime = State()
 
+class ActivityAnnounceStates(StatesGroup):
+    """Состояния предпросмотра и отправки анонса активности (в ЛС всем и/или в топик афиши)."""
+    preview = State()
+    waiting_for_intro = State()
+
 class BroadcastStates(StatesGroup):
     """
     Состояния для рассылки сообщений подписчикам активности.

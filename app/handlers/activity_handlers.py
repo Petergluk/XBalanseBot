@@ -43,10 +43,10 @@ from app.keyboards import (
     get_broadcast_schedule_keyboard, get_cancel_dialog_keyboard, get_activity_end_date_keyboard
 )
 import html
-from app.states import ActivityCreationStates, ActivityEditStates, BroadcastStates
+from app.states import ActivityCreationStates, ActivityEditStates, ActivityAnnounceStates, BroadcastStates
 from app.database import db
 from app.utils import is_admin, format_amount, get_next_run_time
-from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID
+from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID, MAIN_GROUP_ID
 from app.lexicon import LEXICON_RU
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
@@ -164,12 +164,12 @@ def _get_activity_pass_unit_price(events: list) -> Decimal | None:
     return max(prices) if prices else None
 
 
-async def _send_activity_details_message(target: Message | CallbackQuery, activity_id: int):
+async def _send_activity_details_message(target: Message | CallbackQuery, activity_id: int, user_id_override: int | None = None):
     """
     Внутренняя функция для отправки или редактирования сообщения с деталями активности.
     Вынесена для переиспользования и избежания ошибок.
     """
-    user_id = target.from_user.id
+    user_id = user_id_override if user_id_override is not None else target.from_user.id
     message_to_use = target.message if isinstance(target, CallbackQuery) else target
     user_is_admin = await is_admin(user_id)
 
@@ -1391,6 +1391,317 @@ async def _do_broadcast(
     await status_msg.edit_text(
         LEXICON_RU["msg_broadcast_done"].format(success=success, total=total)
     )
+
+
+# --- АНОНС АКТИВНОСТИ (в ЛС всем и/или в топик афиши в группе) ---
+
+async def _collect_announce_event_entries(activity_id: int, activity_name: str) -> list[dict]:
+    """Собирает ближайшие актуальные события активности для кнопок под анонсом."""
+    from app.keyboards import WEEKDAYS_RU
+    from app.services.activity_announce import build_announce_event_button_label, MAX_ANNOUNCE_EVENT_BUTTONS
+
+    events = await db.get_events_for_activity(activity_id)
+    dated: list[tuple[datetime, dict]] = []
+    for ev in events:
+        next_run_dt = get_next_run_time(
+            ev['event_type'],
+            ev.get('event_date'),
+            ev.get('weekday'),
+            ev.get('event_time'),
+            ev.get('last_run'),
+            ev.get('end_date'),
+            schedule_overrides=ev.get('schedule_overrides'),
+        )
+        if next_run_dt is not None:
+            dated.append((next_run_dt, ev))
+    dated.sort(key=lambda pair: pair[0])
+
+    entries: list[dict] = []
+    for next_run_dt, ev in dated[:MAX_ANNOUNCE_EVENT_BUTTONS]:
+        ev_name = ev.get('name') or activity_name
+        wd_label = WEEKDAYS_RU[next_run_dt.weekday()]
+        time_str = next_run_dt.strftime("%H:%M")
+        entries.append({
+            "id": int(ev["id"]),
+            "label": build_announce_event_button_label(ev_name, wd_label, time_str),
+        })
+    return entries
+
+
+async def _get_digest_thread_id() -> int | None:
+    """Возвращает ID топика афиши из настроек (0 -> общий чат без thread_id)."""
+    raw = str(await db.get_setting("events_digest_thread_id", "0") or "0").strip()
+    try:
+        tid = int(raw)
+        return tid if tid > 0 else None
+    except ValueError:
+        return None
+
+
+def _build_group_post_link(message_id: int) -> str | None:
+    raw_gid = str(MAIN_GROUP_ID or "").strip()
+    if not raw_gid.startswith("-100"):
+        return None
+    clean_gid = raw_gid[4:]
+    if not clean_gid.isdigit():
+        return None
+    return f"https://t.me/c/{clean_gid}/{int(message_id)}"
+
+
+async def _send_announce_preview(target: Message | CallbackQuery, state: FSMContext, activity_id: int, intro_text: str = ""):
+    """Показывает живой предпросмотр анонса (с обложкой и кнопками) и панель отправки."""
+    from app.services.activity_announce import (
+        build_activity_announce_dm_keyboard,
+        build_announce_admin_keyboard,
+        format_activity_announce_text,
+        send_activity_announce_message,
+    )
+    from app.services.media_cards import can_fit_caption
+
+    activity = await db.get_activity(activity_id)
+    if not activity:
+        msg = target.message if isinstance(target, CallbackQuery) else target
+        if msg:
+            await msg.answer(LEXICON_RU["err_activity_not_found"])
+        return
+
+    bot = target.bot
+    chat_id = target.from_user.id
+    event_entries = await _collect_announce_event_entries(activity_id, activity['name'])
+    announce_text = format_activity_announce_text(
+        activity['name'],
+        activity.get('description'),
+        intro_text=intro_text,
+    )
+    photo_id = (activity.get("photo_id") or "").strip() or None
+    preview_kb = build_activity_announce_dm_keyboard(
+        activity_id,
+        event_entries,
+        include_subscribe=(activity_id != GENERAL_ACTIVITY_ID),
+    )
+
+    await send_activity_announce_message(
+        bot,
+        chat_id,
+        announce_text,
+        preview_kb,
+        photo_id=photo_id,
+    )
+
+    all_users = await db.get_all_users()
+    users_count = len(all_users)
+    thread_id = await _get_digest_thread_id()
+    topic_note = f"топик афиши (ID <code>{thread_id}</code>)" if thread_id else "общий раздел группы (топик афиши не задан)"
+
+    warnings = []
+    if photo_id and not can_fit_caption(announce_text):
+        plain_len = caption_plain_length(announce_text)
+        warnings.append(
+            f"⚠️ <i>Текст анонса занимает <b>{plain_len}</b> из {TELEGRAM_CAPTION_LIMIT} симв. — "
+            f"из-за лимита Telegram анонс уйдёт без картинки (укоротите подводку или описание, чтобы вернуть фото).</i>"
+        )
+    warn_block = ("\n\n" + "\n".join(warnings)) if warnings else ""
+
+    panel_text = (
+        f"👆 <b>Предпросмотр анонса «{html.escape(activity['name'])}»</b>\n\n"
+        f"• Кнопок событий под анонсом: <b>{len(event_entries)}</b>\n"
+        f"• В ЛС получат все участники бота: <b>{users_count}</b> чел.\n"
+        f"• В группе пост уйдёт в {topic_note} (кнопки откроют бот и подпишут в 1 клик)."
+        f"{warn_block}"
+    )
+
+    await state.set_state(ActivityAnnounceStates.preview)
+    await state.update_data(ann_activity_id=activity_id, ann_intro_text=intro_text)
+    panel_kb = build_announce_admin_keyboard(activity_id, users_count, has_intro=bool(intro_text.strip()))
+    await bot.send_message(chat_id=chat_id, text=panel_text, reply_markup=panel_kb, parse_mode="HTML")
+
+
+@router.callback_query(ActivityAction.filter(F.action == "announce"))
+async def handle_activity_announce_start(callback: CallbackQuery, state: FSMContext, callback_data: ActivityAction):
+    """Открывает предпросмотр анонса активности для привлечения участников."""
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    await _send_announce_preview(callback, state, callback_data.activity_id, intro_text="")
+
+
+@router.callback_query(ActivityAction.filter(F.action == "ann_intro"), ActivityAnnounceStates.preview)
+async def handle_activity_announce_ask_intro(callback: CallbackQuery, state: FSMContext, callback_data: ActivityAction):
+    """Запрашивает короткую подводку перед названием активности."""
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    await state.set_state(ActivityAnnounceStates.waiting_for_intro)
+    await state.update_data(ann_activity_id=callback_data.activity_id)
+    await callback.message.edit_text(
+        "✏️ <b>Текст подводки к анонсу</b>\n\n"
+        "Напишите 1–2 предложения, которые появятся над названием активности "
+        "(например: <i>«Запускаем новую утреннюю серию практик — присоединяйтесь!»</i>).\n\n"
+        "Или отправьте <code>cancel</code>, чтобы оставить без изменений.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="⬅️ Назад к предпросмотру",
+                callback_data=ActivityAction(action="ann_clear_intro", activity_id=callback_data.activity_id).pack(),
+            )
+        ]]),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(ActivityAnnounceStates.waiting_for_intro)
+async def handle_activity_announce_intro_input(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    activity_id = int(data["ann_activity_id"])
+    txt = (message.text or "").strip()
+    if not txt:
+        await message.answer("Отправьте текст подводки обычным сообщением.")
+        return
+    if txt.lower() == "cancel" or txt.startswith("/"):
+        prev_intro = data.get("ann_intro_text", "")
+        await _send_announce_preview(message, state, activity_id, intro_text=prev_intro)
+        return
+    await _send_announce_preview(message, state, activity_id, intro_text=txt)
+
+
+@router.callback_query(ActivityAction.filter(F.action == "ann_clear_intro"))
+async def handle_activity_announce_clear_intro(callback: CallbackQuery, state: FSMContext, callback_data: ActivityAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    await callback.answer()
+    await _send_announce_preview(callback, state, callback_data.activity_id, intro_text="")
+
+
+async def _publish_announce_to_group(bot, activity: dict, event_entries: list[dict], intro_text: str) -> tuple[bool, str]:
+    from app.services.activity_announce import (
+        build_activity_announce_group_keyboard,
+        format_activity_announce_text,
+        send_activity_announce_message,
+    )
+    bot_info = await bot.get_me()
+    bot_username = bot_info.username or ""
+    if not bot_username:
+        return False, "Не удалось получить @username бота для кнопок."
+    announce_text = format_activity_announce_text(activity['name'], activity.get('description'), intro_text=intro_text)
+    photo_id = (activity.get("photo_id") or "").strip() or None
+    thread_id = await _get_digest_thread_id()
+    kb = build_activity_announce_group_keyboard(
+        int(activity['id']),
+        event_entries,
+        bot_username=bot_username,
+        include_subscribe=(int(activity['id']) != GENERAL_ACTIVITY_ID),
+    )
+    sent_msg, with_photo = await send_activity_announce_message(
+        bot,
+        MAIN_GROUP_ID,
+        announce_text,
+        kb,
+        photo_id=photo_id,
+        message_thread_id=thread_id,
+    )
+    link = _build_group_post_link(sent_msg.message_id)
+    photo_note = " с обложкой" if with_photo else ""
+    if link:
+        return True, f"📢 Опубликовано в группе{photo_note}: <a href=\"{link}\">перейти к посту</a>"
+    return True, f"📢 Опубликовано в группе{photo_note}."
+
+
+async def _send_announce_to_all_dm(bot, activity: dict, event_entries: list[dict], intro_text: str) -> tuple[int, int]:
+    from app.services.activity_announce import (
+        build_activity_announce_dm_keyboard,
+        format_activity_announce_text,
+        send_activity_announce_message,
+    )
+    activity_id = int(activity['id'])
+    announce_text = format_activity_announce_text(activity['name'], activity.get('description'), intro_text=intro_text)
+    photo_id = (activity.get("photo_id") or "").strip() or None
+    recipients = await db.get_all_users()
+    sub_ids: set[int] = set()
+    if activity_id != GENERAL_ACTIVITY_ID:
+        subs = await db.get_activity_subscribers(activity_id)
+        sub_ids = {int(s['telegram_id']) for s in subs if s.get('telegram_id')}
+
+    kb_unsub = build_activity_announce_dm_keyboard(
+        activity_id,
+        event_entries,
+        include_subscribe=(activity_id != GENERAL_ACTIVITY_ID),
+    )
+    kb_sub = build_activity_announce_dm_keyboard(
+        activity_id,
+        event_entries,
+        include_subscribe=False,
+    )
+
+    total = len(recipients)
+    success = 0
+    for user in recipients:
+        uid = user.get('telegram_id')
+        if not uid:
+            continue
+        uid_int = int(uid)
+        kb = kb_sub if uid_int in sub_ids else kb_unsub
+        try:
+            await send_activity_announce_message(bot, uid_int, announce_text, kb, photo_id=photo_id)
+            success += 1
+            await asyncio.sleep(0.05)
+        except Exception as e:
+            logger.warning(f"Activity announce DM failed for {uid_int}: {e}")
+    return success, total
+
+
+@router.callback_query(ActivityAction.filter(F.action.in_({"ann_dm_all", "ann_grp", "ann_both"})), ActivityAnnounceStates.preview)
+async def handle_activity_announce_send(callback: CallbackQuery, state: FSMContext, callback_data: ActivityAction):
+    """Отправляет анонс в группу, в ЛС всем или сразу туда и туда."""
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(LEXICON_RU["err_no_admin_rights_alert"], show_alert=True)
+        return
+    data = await state.get_data()
+    activity_id = int(data.get("ann_activity_id") or callback_data.activity_id)
+    intro_text = data.get("ann_intro_text", "") or ""
+    await state.clear()
+
+    activity = await db.get_activity(activity_id)
+    if not activity:
+        await callback.answer(LEXICON_RU["err_activity_not_found"], show_alert=True)
+        return
+
+    action = callback_data.action
+    await callback.answer("Отправляю анонс…")
+    try:
+        await callback.message.edit_text("🔄 <b>Отправка анонса…</b>", parse_mode="HTML")
+    except Exception:
+        pass
+
+    event_entries = await _collect_announce_event_entries(activity_id, activity['name'])
+    lines = [f"✅ <b>Анонс «{html.escape(activity['name'])}» завершён</b>"]
+
+    if action in ("ann_grp", "ann_both"):
+        try:
+            ok, msg = await _publish_announce_to_group(callback.bot, activity, event_entries, intro_text)
+            lines.append(msg if ok else f"⚠️ Группа: {msg}")
+        except Exception as e:
+            logger.error(f"Activity announce to group failed for {activity_id}: {e}", exc_info=True)
+            lines.append(f"⚠️ Не удалось отправить в группу: {html.escape(str(e)[:120])}")
+
+    if action in ("ann_dm_all", "ann_both"):
+        success, total = await _send_announce_to_all_dm(callback.bot, activity, event_entries, intro_text)
+        lines.append(f"👥 В ЛС доставлено: <b>{success} из {total}</b>")
+
+    await callback.message.edit_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+    await _send_activity_details_message(callback.message, activity_id, user_id_override=callback.from_user.id)
+
+
+@router.callback_query(ActivityAction.filter(F.action == "ann_cancel"))
+async def handle_activity_announce_cancel(callback: CallbackQuery, state: FSMContext, callback_data: ActivityAction):
+    await state.clear()
+    await callback.answer("Анонс отменён")
+    await _send_activity_details_message(callback, callback_data.activity_id)
 
 
 @router.callback_query(ActivityAction.filter(F.action == "broadcast"))

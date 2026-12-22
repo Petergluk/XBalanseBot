@@ -278,7 +278,7 @@ async def get_activity_view_keyboard(activity_name: str, activity_id: int, event
         )
         builder.row(
             InlineKeyboardButton(text=LEXICON_RU["btn_list_subscribers"], callback_data=ActivityAction(action="list_subscribers", activity_id=activity_id).pack()),
-            InlineKeyboardButton(text=LEXICON_RU["btn_broadcast"], callback_data=ActivityAction(action="broadcast", activity_id=activity_id).pack()),
+            InlineKeyboardButton(text="📣 Анонс", callback_data=ActivityAction(action="announce", activity_id=activity_id).pack()),
         )
 
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back_to_activities"], callback_data=GeneralAction(action="back_to_activities").pack()))

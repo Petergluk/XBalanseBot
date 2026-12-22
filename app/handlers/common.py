@@ -153,6 +153,40 @@ async def _route_start_payload(target: Message | CallbackQuery, payload: str, us
         from app.handlers.event_handlers import cmd_event
         await cmd_event(target)
         return True
+    if payload.startswith("act_"):
+        raw_id = payload.removeprefix("act_").strip()
+        if raw_id.isdigit():
+            from app.handlers.activity_handlers import _send_activity_details_message
+            await _send_activity_details_message(target, int(raw_id))
+            return True
+        from app.handlers.activity_handlers import show_activities_list
+        await show_activities_list(target)
+        return True
+    if payload.startswith("sub_act_"):
+        raw_id = payload.removeprefix("sub_act_").strip()
+        if raw_id.isdigit():
+            from app.config import GENERAL_ACTIVITY_ID
+            from app.handlers.activity_handlers import _send_activity_details_message
+            act_id = int(raw_id)
+            activity = await db.get_activity(act_id)
+            if not activity:
+                await target.answer(LEXICON_RU["err_activity_not_found"])
+                return True
+            if act_id != GENERAL_ACTIVITY_ID:
+                already_sub = await db.is_user_subscribed(target.from_user.id, act_id)
+                if not already_sub:
+                    await db.add_subscription(target.from_user.id, act_id)
+                    msg_target = target.message if isinstance(target, CallbackQuery) else target
+                    if msg_target:
+                        await msg_target.answer(
+                            f"✅ Вы подписались на <b>{html.escape(activity['name'])}</b>!\n\n"
+                            f"💰 Деньги за каждое платное событие списываются автоматически в момент его начала. "
+                            f"Напоминания и ссылки будут приходить сюда.",
+                            parse_mode="HTML",
+                        )
+            await _send_activity_details_message(target, act_id)
+            return True
+        return False
     if payload.startswith("profile_"):
         raw_uid = payload.removeprefix("profile_").strip()
         if raw_uid.isdigit():

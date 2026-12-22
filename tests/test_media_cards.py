@@ -45,6 +45,22 @@ class TestMediaCards(unittest.TestCase):
         self.assertIn("1150", msg)
         self.assertIn("1024", msg)
 
+    def test_caption_overflow_warning_explains_overhead(self):
+        # Описание 1015 + служебные строки 60 = 1075 (превышает 1020)
+        msg = caption_overflow_warning(1015, card_overhead=60, sub_note_len=114)
+        self.assertIn("1015", msg)
+        self.assertIn("~1075", msg)
+        self.assertIn("55", msg)
+        self.assertIn("~960", msg)
+        self.assertIn("~846", msg)
+
+        # Помещается для гостей (900 + 60 = 960), но переполняется для подписчиков (1074)
+        border = caption_overflow_warning(900, card_overhead=60, sub_note_len=114)
+        self.assertIn("На грани лимита", border)
+        self.assertIn("~960", border)
+        self.assertIn("~1074", border)
+        self.assertIn("~846", border)
+
 
 if __name__ == "__main__":
     unittest.main()

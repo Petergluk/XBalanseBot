@@ -42,8 +42,48 @@ def effective_event_photo_id(event: Optional[dict]) -> Optional[str]:
     return str(inherited) if inherited else None
 
 
-def caption_overflow_warning(plain_len: int, limit: int = TELEGRAM_CAPTION_LIMIT) -> str:
-    """Текст предупреждения для администратора при превышении лимита подписи к фото."""
+def caption_overflow_warning(
+    plain_len: int,
+    limit: int = TELEGRAM_CAPTION_LIMIT,
+    *,
+    card_overhead: int = 0,
+    sub_note_len: int = 0,
+) -> str:
+    """
+    Текст предупреждения для администратора при превышении лимита подписи к фото.
+    Если передан card_overhead > 0, отдельно показывает длину описания, служебных строк
+    карточки и итоговую длину, чтобы число никогда не выглядело меньше лимита.
+    """
+    if card_overhead > 0:
+        base_total = plain_len + card_overhead
+        base_max_desc = max(0, CAPTION_SAFE_LIMIT - card_overhead)
+        if base_total > CAPTION_SAFE_LIMIT:
+            over = base_total - CAPTION_SAFE_LIMIT
+            sub_hint = ""
+            if sub_note_len > 0:
+                sub_max_desc = max(0, CAPTION_SAFE_LIMIT - card_overhead - sub_note_len)
+                sub_hint = (
+                    f" Чтобы фото точно видели и подписанные участники "
+                    f"(у них добавляется строка о подписке, ещё ~{sub_note_len} симв.), "
+                    f"лучше сократить описание до <b>~{sub_max_desc}</b> симв."
+                )
+            return (
+                f"⚠️ <b>Внимание:</b> описание занимает <b>{plain_len}</b> симв., "
+                f"но карточка добавляет ещё <b>~{card_overhead}</b> симв. служебного текста "
+                f"(название, заголовок событий, счётчик участников) — итого <b>~{base_total}</b> из {limit}. "
+                f"Из-за лимита Telegram ({limit} симв.) обложка сейчас скрыта: "
+                f"сократите описание минимум на <b>{over}</b> симв. (до <b>~{base_max_desc}</b> симв.).{sub_hint}"
+            )
+        if sub_note_len > 0 and base_total + sub_note_len > CAPTION_SAFE_LIMIT:
+            sub_max_desc = max(0, CAPTION_SAFE_LIMIT - card_overhead - sub_note_len)
+            sub_total = base_total + sub_note_len
+            return (
+                f"ℹ️ <b>На грани лимита:</b> для обычных участников карточка поместится "
+                f"(<b>~{base_total}</b> из {limit} симв.), а вот у <b>подписанных участников</b> "
+                f"добавится строка о подписке (+{sub_note_len} симв., итого <b>~{sub_total}</b>) — "
+                f"для них карточка откроется без обложки. Чтобы фото было у всех, "
+                f"сократите описание до <b>~{sub_max_desc}</b> симв."
+            )
     return (
         f"⚠️ <b>Внимание:</b> текст карточки сейчас занимает <b>{plain_len}</b> из {limit} символов. "
         f"В Telegram подпись к картинке ограничена {limit} символами, поэтому пока карточка будет "

@@ -903,8 +903,10 @@ async def update_event_description(message: Message, state: FSMContext):
     if ev and effective_event_photo_id(ev):
         eff_desc = new_desc if new_desc is not None else (ev.get("activity_description") or "")
         plain_len = caption_plain_length(eff_desc)
-        if plain_len > CAPTION_SAFE_LIMIT - 200:
-            note += "\n\n" + caption_overflow_warning(plain_len)
+        ev_title = ev.get("name") or ev.get("activity_name") or ""
+        ev_overhead = caption_plain_length(ev_title) + 180
+        if plain_len + ev_overhead > CAPTION_SAFE_LIMIT:
+            note += "\n\n" + caption_overflow_warning(plain_len, card_overhead=ev_overhead)
     await message.answer(note, reply_markup=await _get_event_edit_kb(event_id), parse_mode="HTML")
     await state.clear()
 
@@ -945,9 +947,11 @@ async def update_event_photo(message: Message, state: FSMContext):
     note = "✅ Обложка события сохранена."
     if ev:
         eff_desc = ev.get("description") or ev.get("activity_description") or ""
-        approx_len = caption_plain_length(f"{ev.get('name') or ev.get('activity_name') or ''}\n{eff_desc}") + 180
-        if approx_len > CAPTION_SAFE_LIMIT:
-            note += "\n\n" + caption_overflow_warning(approx_len)
+        desc_len = caption_plain_length(eff_desc)
+        ev_title = ev.get("name") or ev.get("activity_name") or ""
+        ev_overhead = caption_plain_length(ev_title) + 180
+        if desc_len + ev_overhead > CAPTION_SAFE_LIMIT:
+            note += "\n\n" + caption_overflow_warning(desc_len, card_overhead=ev_overhead)
     from app.handlers.activity_handlers import show_event_card
     await message.answer(note, parse_mode="HTML")
     await show_event_card(message, event_id)

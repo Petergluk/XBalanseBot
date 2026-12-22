@@ -72,6 +72,15 @@ logger = logging.getLogger(__name__)
 
 MSK_LABEL = "MSK"
 
+def _estimate_activity_card_overhead(name: str) -> int:
+    """Оценивает длину служебного текста карточки активности (название, заголовок событий, счётчик)."""
+    skeleton = (
+        LEXICON_RU["msg_activity_details_header"].format(name=name or "", description="")
+        + "👥 Подписчиков: 999\n\n"
+        + LEXICON_RU["msg_activity_upcoming_events"]
+    )
+    return caption_plain_length(skeleton)
+
 # --- REUSABLE FUNCTIONS ---
 
 async def show_activities_list(target: Message | CallbackQuery):
@@ -214,12 +223,6 @@ async def _send_activity_details_message(target: Message | CallbackQuery, activi
 
     if pass_sessions > 0:
         text += f"\n\n🎟 <i>Ваш абонемент: осталось <b>{pass_sessions}</b> зан. (списываются автоматически на старте).</i>"
-
-    if is_subscribed and activity_id != GENERAL_ACTIVITY_ID:
-        text += (
-            "\n\n<i>✅ Вы подписаны на активность — деньги за каждое платное событие "
-            "списываются автоматически в момент его начала.</i>"
-        )
 
     keyboard = await get_activity_view_keyboard(
         activity['name'],
@@ -1168,9 +1171,12 @@ async def start_edit_activity_field(callback: CallbackQuery, state: FSMContext, 
     await state.set_state(new_state)
     out_text = f"{prompt_text.format(current_value=html.escape(current_value or ''))}"
     if field == "description" and activity.get("photo_id"):
+        act_overhead = _estimate_activity_card_overhead(activity.get("name") or "")
+        base_max = max(0, CAPTION_SAFE_LIMIT - act_overhead)
         out_text += (
-            f"\n\nℹ️ <i>У этой активности есть обложка. В Telegram подпись к фото ограничена "
-            f"{TELEGRAM_CAPTION_LIMIT} символами — если карточка станет длиннее, она покажется без картинки.</i>"
+            f"\n\nℹ️ <i>У этой активности есть обложка. Лимит подписи в Telegram — {TELEGRAM_CAPTION_LIMIT} симв. "
+            f"Название и служебные строки карточки занимают ещё ~{act_overhead} симв., поэтому "
+            f"описание лучше держать до <b>~{base_max}</b> симв.</i>"
         )
     await safe_edit_or_replace_text(
         callback,
@@ -1201,8 +1207,12 @@ async def update_activity_description(message: Message, state: FSMContext):
     act = await db.get_activity(activity_id)
     if act and act.get("photo_id"):
         plain_len = caption_plain_length(message.text or "")
-        if plain_len > CAPTION_SAFE_LIMIT - 120:
-            updated_msg += "\n\n" + caption_overflow_warning(plain_len)
+        act_overhead = _estimate_activity_card_overhead(act.get("name") or "")
+        if plain_len + act_overhead > CAPTION_SAFE_LIMIT:
+            updated_msg += "\n\n" + caption_overflow_warning(
+                plain_len,
+                card_overhead=act_overhead,
+            )
     await message.answer(updated_msg, parse_mode="HTML")
     await _send_activity_details_message(message, activity_id)
 
@@ -1244,9 +1254,13 @@ async def update_activity_photo(message: Message, state: FSMContext):
     act = await db.get_activity(activity_id)
     note = "✅ Обложка активности сохранена."
     if act:
-        approx_len = caption_plain_length(f"{act.get('name') or ''}\n\n{act.get('description') or ''}") + 60
-        if approx_len > CAPTION_SAFE_LIMIT:
-            note += "\n\n" + caption_overflow_warning(approx_len)
+        desc_len = caption_plain_length(act.get("description") or "")
+        act_overhead = _estimate_activity_card_overhead(act.get("name") or "")
+        if desc_len + act_overhead > CAPTION_SAFE_LIMIT:
+            note += "\n\n" + caption_overflow_warning(
+                desc_len,
+                card_overhead=act_overhead,
+            )
     await message.answer(note, parse_mode="HTML")
     await _send_activity_details_message(message, activity_id)
 

@@ -293,7 +293,8 @@ class ConnectionManager(BaseRepository):
                     'events_digest_hour': '9',
                     'events_digest_minute': '0',
                     'events_digest_last_pinned_msg_id': '',
-                    'events_digest_last_sent_date': ''
+                    'events_digest_last_sent_date': '',
+                    'main_menu_photo_id': ''
                 }
 
                 for key, value in default_settings.items():

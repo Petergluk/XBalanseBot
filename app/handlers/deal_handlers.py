@@ -21,6 +21,7 @@ from app.keyboards import (
     get_profile_card_keyboard,
     get_review_group_keyboard,
 )
+from app.services.media_cards import safe_edit_or_replace_text
 from app.services.deal_reviews import (
     MAX_REVIEW_CHARS,
     build_telegram_post_url,
@@ -88,10 +89,7 @@ async def process_deals_list(callback: CallbackQuery, state: FSMContext):
             lines.append(f"{idx}. «{title}» от {seller} — <b>{price} {CURRENCY_SYMBOL}</b>")
         text = "\n".join(lines)
         kb = get_pending_deals_keyboard(deals)
-    try:
-        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
-    except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=kb, parse_mode="HTML")
+    await safe_edit_or_replace_text(callback, text, reply_markup=kb, parse_mode="HTML")
     await callback.answer()
 
 

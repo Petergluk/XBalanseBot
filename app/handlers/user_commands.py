@@ -29,6 +29,7 @@ from psycopg.rows import dict_row
 
 from app.config import CURRENCY_SYMBOL, GENERAL_ACTIVITY_ID, MAIN_GROUP_ID
 from app.services.events_digest import collect_weekly_occurrences, WEEKDAYS_SHORT_RU
+from app.services.media_cards import _is_media_message, safe_edit_or_replace_text, send_or_edit_media_card
 from app.database import db
 from app.lexicon import LEXICON_RU
 from app.handlers import activity_handlers, common as common_handlers, event_handlers
@@ -281,13 +282,17 @@ async def show_main_menu(message: Message | CallbackQuery):
 
     await ensure_role_bottom_keyboard(bot, user_id)
 
-    if isinstance(message, Message):
-        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-    elif isinstance(message, CallbackQuery):
-        try:
-            await message.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
-        except Exception:
-            await message.bot.send_message(message.from_user.id, text, reply_markup=keyboard, parse_mode="HTML")
+    main_menu_photo_id = (await db.get_setting("main_menu_photo_id", "") or "").strip()
+    try:
+        await send_or_edit_media_card(
+            message,
+            text,
+            reply_markup=keyboard,
+            photo_id=main_menu_photo_id or None,
+            parse_mode="HTML",
+        )
+    except Exception:
+        await bot.send_message(user_id, text, reply_markup=keyboard, parse_mode="HTML")
         await message.answer()
 
 @router.message(Command("menu", ignore_case=True), F.chat.type == "private", StateFilter("*"))
@@ -366,19 +371,12 @@ async def process_menu_balance_history(callback: CallbackQuery):
 
     text = LEXICON_RU["msg_balance_and_history"].format(balance=format_amount(balance), currency_symbol=CURRENCY_SYMBOL, history_text=history_text)
 
-    try:
-        await callback.message.edit_text(
-            text,
-            reply_markup=get_back_to_menu_keyboard(),
-            parse_mode="HTML"
-        )
-    except Exception:
-        await callback.message.delete()
-        await callback.message.answer(
-            text,
-            reply_markup=get_back_to_menu_keyboard(),
-            parse_mode="HTML"
-        )
+    await safe_edit_or_replace_text(
+        callback,
+        text,
+        reply_markup=get_back_to_menu_keyboard(),
+        parse_mode="HTML"
+    )
 
 @router.callback_query(GeneralAction.filter(F.action == "menu_activity"))
 async def process_menu_activity(callback: CallbackQuery):
@@ -398,7 +396,8 @@ async def process_menu_help(callback: CallbackQuery):
     from app.keyboards import get_user_help_keyboard
     user_is_admin = await is_admin(callback.from_user.id)
     help_text = await format_help_text(LEXICON_RU.get("help_user_main", LEXICON_RU["help_user"]))
-    await callback.message.edit_text(
+    await safe_edit_or_replace_text(
+        callback,
         help_text,
         reply_markup=get_user_help_keyboard("help_user_main", is_admin=user_is_admin),
         parse_mode="HTML"
@@ -422,7 +421,7 @@ async def process_help_section(callback: CallbackQuery, callback_data: HelpActio
     else:
         kb = get_user_help_keyboard(section_key, is_admin=user_is_admin)
     try:
-        await callback.message.edit_text(formatted, reply_markup=kb, parse_mode="HTML")
+        await safe_edit_or_replace_text(callback, formatted, reply_markup=kb, parse_mode="HTML")
     except Exception:
         pass
     await callback.answer()
@@ -432,10 +431,20 @@ async def process_menu_send(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.set_state(TransferStates.waiting_for_recipient)
     from app.keyboards import get_back_to_menu_keyboard
-    sent_message = await callback.message.edit_text(
-        LEXICON_RU["msg_transfer_ask_recipient"],
-        reply_markup=get_back_to_menu_keyboard()
-    )
+    if _is_media_message(callback.message):
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        sent_message = await callback.message.answer(
+            LEXICON_RU["msg_transfer_ask_recipient"],
+            reply_markup=get_back_to_menu_keyboard()
+        )
+    else:
+        sent_message = await callback.message.edit_text(
+            LEXICON_RU["msg_transfer_ask_recipient"],
+            reply_markup=get_back_to_menu_keyboard()
+        )
     await state.update_data(message_ids=[sent_message.message_id])
 
 

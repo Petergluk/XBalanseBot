@@ -217,7 +217,7 @@ LEXICON_RU: dict[str, str] = {
     "btn_menu_send": "Перевести Ӫ",
     "btn_menu_create_offer": "Создать объявление",
     "btn_menu_activity": "Активности сообщества",
-    "btn_menu_event": "Ближайшие события",
+    "btn_menu_event": "📅 Ближайшие события",
     "btn_menu_balance": "История операций",
     "btn_menu_help": "Справка",
 
@@ -657,8 +657,8 @@ LEXICON_RU: dict[str, str] = {
         "{upcoming_event_str}"
         "{commitments_str}"
     ),
-    "msg_dashboard_upcoming_event": "\n\n<b>Ближайшее событие:</b> {event_name} ({event_time} MSK)",
-    "msg_dashboard_upcoming_events_header": "\n\n<b>Ближайшие события:</b>",
+    "msg_dashboard_upcoming_event": "\n\n📅 <b>Ближайшее событие:</b> {event_name} ({event_time} MSK)",
+    "msg_dashboard_upcoming_events_header": "\n\n📅 <b>Ближайшие события:</b>",
     "msg_dashboard_upcoming_event_item": "  • {event_name} ({event_time} MSK)",
     "msg_dashboard_owed_by_me_header": "<b>Вы должны передать:</b>",
     "msg_dashboard_owed_by_me_item": "  • «{title}» для {buyer}",

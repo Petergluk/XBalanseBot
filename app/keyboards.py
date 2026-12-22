@@ -728,6 +728,26 @@ async def get_options_settings_keyboard() -> InlineKeyboardMarkup:
         )
     )
 
+    menu_photo_id = (await db.get_setting("main_menu_photo_id", "") or "").strip()
+    if menu_photo_id:
+        builder.row(
+            InlineKeyboardButton(
+                text="🖼 Заменить обложку меню",
+                callback_data=SettingsAction(action="set_main_menu_photo").pack(),
+            ),
+            InlineKeyboardButton(
+                text="🗑 Убрать обложку",
+                callback_data=SettingsAction(action="del_main_menu_photo").pack(),
+            ),
+        )
+    else:
+        builder.row(
+            InlineKeyboardButton(
+                text="🖼 Обложка главного меню",
+                callback_data=SettingsAction(action="set_main_menu_photo").pack(),
+            )
+        )
+
     builder.row(InlineKeyboardButton(text=LEXICON_RU["btn_back"], callback_data=SettingsAction(action="back_to_settings").pack()))
     return builder.as_markup()
 

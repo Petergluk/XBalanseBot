@@ -1178,6 +1178,34 @@ async def process_settings_callbacks(callback: CallbackQuery, state: FSMContext,
             show_alert=True,
         )
 
+    elif action == "set_main_menu_photo":
+        await state.set_state(AdminEditStates.waiting_for_main_menu_photo)
+        from app.keyboards import get_cancel_dialog_keyboard
+        from app.services.media_cards import TELEGRAM_CAPTION_LIMIT
+        current_photo = (await db.get_setting("main_menu_photo_id", "") or "").strip()
+        status_note = "Сейчас обложка уже установлена — новое фото заменит её.\n\n" if current_photo else ""
+        await callback.message.edit_text(
+            "🖼 <b>Обложка главного меню</b>\n\n"
+            f"{status_note}"
+            "Отправьте картинку (как <b>фото</b>, не файлом) — она будет показываться над текстом главного меню.\n\n"
+            f"ℹ️ <i>Лимит подписи к фото в Telegram — {TELEGRAM_CAPTION_LIMIT} символов. "
+            "Если у участника окажется очень много ближайших событий и текст превысит лимит, "
+            "меню автоматически отобразится без картинки, чтобы ничего не пропало.</i>",
+            reply_markup=get_cancel_dialog_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+
+    elif action == "del_main_menu_photo":
+        await db.set_setting("main_menu_photo_id", "")
+        from app.keyboards import get_options_settings_keyboard
+        await callback.message.edit_text(
+            "⚙️ <b>Опции</b>\n\nВключение и выключение дополнительных режимов бота:",
+            reply_markup=await get_options_settings_keyboard(),
+            parse_mode="HTML",
+        )
+        await callback.answer("Обложка главного меню удалена")
+
     elif action == "back_to_settings":
         await state.clear()
         keyboard = await get_settings_keyboard()
@@ -1343,6 +1371,47 @@ async def process_welcome_delete_minutes_input(message: Message, state: FSMConte
         delete_minutes=del_min,
     )
     await message.answer(prompt_text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(AdminEditStates.waiting_for_main_menu_photo, F.photo)
+async def process_main_menu_photo_upload(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    photo_id = message.photo[-1].file_id
+    await db.set_setting("main_menu_photo_id", photo_id)
+    await state.clear()
+    from app.keyboards import get_options_settings_keyboard
+    await message.answer(
+        "✅ Обложка главного меню сохранена!\n\n"
+        "Откройте /menu, чтобы посмотреть, как она выглядит. Убрать или заменить её можно здесь же.",
+        parse_mode="HTML",
+    )
+    await message.answer(
+        "⚙️ <b>Опции</b>\n\nВключение и выключение дополнительных режимов бота:",
+        reply_markup=await get_options_settings_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(AdminEditStates.waiting_for_main_menu_photo)
+async def process_main_menu_photo_invalid(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        await state.clear()
+        return
+    txt = (message.text or "").strip()
+    if txt.lower() == "cancel" or txt.startswith("/"):
+        await state.clear()
+        from app.lexicon import LEXICON_RU
+        await message.answer(LEXICON_RU["msg_action_cancelled_plain"])
+        from app.handlers.user_commands import show_main_menu
+        return await show_main_menu(message)
+    from app.keyboards import get_cancel_dialog_keyboard
+    await message.answer(
+        "Пожалуйста, отправьте картинку именно как <b>фото</b> (не файлом/документом) или нажмите «Отмена».",
+        reply_markup=get_cancel_dialog_keyboard(),
+        parse_mode="HTML",
+    )
 
 
 @router.message(AdminEditStates.waiting_for_tag_delete_minutes)

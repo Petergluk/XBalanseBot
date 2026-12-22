@@ -22,7 +22,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command, StateFilter
+from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from psycopg.rows import dict_row
@@ -776,3 +776,26 @@ async def cmd_remind(message: Message, state: FSMContext = None, scheduler = Non
         return
 
     await message.answer(LEXICON_RU["err_remind_invalid_arg"], parse_mode="HTML")
+
+
+@router.message(Command("profile", ignore_case=True), F.chat.type == "private")
+async def cmd_profile(message: Message, command: CommandObject = None):
+    """Публичная карточка репутации участника (/profile или /profile @username)."""
+    raw_arg = (command.args or "").strip() if command else ""
+    if raw_arg:
+        username = raw_arg.split()[0].lstrip("@")
+        target_user = await db.get_user(username=username)
+        if not target_user:
+            await message.answer(
+                f"Участник @{escape(username)} не найден.",
+                reply_markup=get_back_to_menu_keyboard(),
+                parse_mode="HTML",
+            )
+            return
+    else:
+        target_user = await db.get_user(telegram_id=message.from_user.id)
+        if not target_user:
+            await message.answer("Сначала нажмите /start.", parse_mode="HTML")
+            return
+    from app.handlers.deal_handlers import show_public_profile
+    await show_public_profile(message, int(target_user["id"]), page=0)

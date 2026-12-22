@@ -185,6 +185,16 @@ class DealAction(CallbackData, prefix="dl"):
     tx_id: int = 0
 
 
+class ReputationAction(CallbackData, prefix="rep"):
+    """
+    Колбэк для публичной карточки участника и просмотра отзывов по лоту.
+    `action`: 'profile' (target_id = users.id), 'offer_revs' (target_id = offers.id)
+    """
+    action: str
+    target_id: int
+    page: int = 0
+
+
 class PrepayAction(CallbackData, prefix="pp"):
     """
     Колбэк для предоплаты (абонементы на активность и оплата события сразу).

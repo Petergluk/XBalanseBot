@@ -30,6 +30,7 @@ from app.keyboards import (
     get_offer_duration_skip_keyboard,
     get_main_menu_keyboard,
     get_deal_confirm_button_keyboard,
+    get_sold_offer_group_keyboard,
 )
 from app.utils import ensure_user_exists, get_user_balance, format_amount, add_message_ids_to_state, check_is_group_member, is_admin
 
@@ -37,6 +38,51 @@ router = Router()
 logger = logging.getLogger(__name__)
 
 TELEGRAM_CAPTION_LIMIT = 1020
+
+
+async def _get_offer_group_kb_with_rep(bot: Bot, offer_id: int, price, offer_type: str = "offer", seller_id: int | None = None):
+    """Формирует клавиатуру объявления с актуальными кнопками «Отзывы (N)» и «Профиль продавца»."""
+    reviews_url = None
+    profile_url = None
+    offer_reviews_count = 0
+    seller_reviews_count = 0
+    try:
+        from app.handlers.deal_handlers import get_bot_username_cached
+        bot_username = await get_bot_username_cached(bot)
+        if bot_username:
+            offer_reviews_count = await db.get_offer_reviews_count(int(offer_id))
+            if offer_reviews_count > 0:
+                reviews_url = f"https://t.me/{bot_username}?start=offer_rev_{int(offer_id)}"
+            if seller_id:
+                seller_reviews_count = await db.get_seller_reviews_count(int(seller_id))
+                profile_url = f"https://t.me/{bot_username}?start=profile_{int(seller_id)}"
+    except Exception as e:
+        logger.debug(f"Could not attach reputation buttons for offer {offer_id}: {e}")
+    return get_offer_group_keyboard(
+        offer_id,
+        price,
+        offer_type=offer_type,
+        reviews_url=reviews_url,
+        reviews_count=offer_reviews_count,
+        profile_url=profile_url,
+        seller_reviews_count=seller_reviews_count,
+    )
+
+
+async def _get_sold_group_kb_with_rep(bot: Bot, seller_id: int | None):
+    """Кнопка перехода в профиль и отзывы продавца на проданном лоте."""
+    if not seller_id:
+        return None
+    try:
+        from app.handlers.deal_handlers import get_bot_username_cached
+        bot_username = await get_bot_username_cached(bot)
+        if bot_username:
+            seller_reviews_count = await db.get_seller_reviews_count(int(seller_id))
+            profile_url = f"https://t.me/{bot_username}?start=profile_{int(seller_id)}"
+            return get_sold_offer_group_keyboard(profile_url=profile_url, seller_reviews_count=seller_reviews_count)
+    except Exception as e:
+        logger.debug(f"Could not build sold reputation keyboard for seller {seller_id}: {e}")
+    return None
 
 
 _ALLOWED_TG_TAG_RE = re.compile(
@@ -604,7 +650,7 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
         expires_str=expires_str,
     )
 
-    keyboard = get_offer_group_keyboard(offer_id, price, offer_type=offer_type)
+    keyboard = await _get_offer_group_kb_with_rep(bot, offer_id, price, offer_type=offer_type, seller_id=user.get('id'))
     
     # Получаем ID топика для биржи обмена
     market_thread_str = await db.get_setting("market_thread_id")
@@ -742,7 +788,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                 expires_str=expires_str,
                 initial_quantity=init_qty,
             )
-            keyboard = get_offer_group_keyboard(offer_id, price, offer_type=offer.get('offer_type') or 'offer')
+            keyboard = await _get_offer_group_kb_with_rep(bot, offer_id, price, offer_type=offer.get('offer_type') or 'offer', seller_id=seller.get('id'))
             
             try:
                 if callback.message.photo:
@@ -773,6 +819,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                 currency_symbol=CURRENCY_SYMBOL
             )
             
+            sold_kb = await _get_sold_group_kb_with_rep(bot, seller.get('id'))
             try:
                 if callback.message.photo:
                     await bot.edit_message_caption(
@@ -780,7 +827,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                         message_id=callback.message.message_id,
                         caption=sold_text,
                         parse_mode="HTML",
-                        reply_markup=None # Убираем кнопку
+                        reply_markup=sold_kb
                     )
                 else:
                     await bot.edit_message_text(
@@ -788,7 +835,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                         message_id=callback.message.message_id,
                         text=sold_text,
                         parse_mode="HTML",
-                        reply_markup=None # Убираем кнопку
+                        reply_markup=sold_kb
                     )
             except Exception as e:
                 logger.error(f"Error editing message to sold: {e}")
@@ -1152,7 +1199,7 @@ async def _sync_offer_group_message(bot: Bot, offer: dict) -> tuple[bool, Option
         return True, None
 
     card_text = _format_live_offer_card(offer)
-    keyboard = get_offer_group_keyboard(offer["id"], offer["price"], offer_type=offer.get("offer_type") or "offer")
+    keyboard = await _get_offer_group_kb_with_rep(bot, offer["id"], offer["price"], offer_type=offer.get("offer_type") or "offer", seller_id=offer.get("seller_id"))
 
     if offer.get("photo_id"):
         try:

@@ -9,23 +9,47 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, ReactionTypeEmoji
 
-from app.callbacks import DealAction
+from app.callbacks import DealAction, ReputationAction
 from app.config import CURRENCY_SYMBOL, MAIN_GROUP_ID
 from app.database import db
 from app.keyboards import (
     get_back_to_menu_keyboard,
     get_deal_done_keyboard,
     get_deal_review_cancel_keyboard,
+    get_offer_reviews_keyboard,
     get_pending_deals_keyboard,
+    get_profile_card_keyboard,
+    get_review_group_keyboard,
 )
 from app.services.deal_reviews import (
     MAX_REVIEW_CHARS,
+    build_telegram_post_url,
     format_buyer_label,
+    format_offer_reviews_text,
+    format_profile_card_text,
     format_review_group_post,
     format_seller_label,
     normalize_hashtag,
     validate_review_text,
 )
+
+PROFILE_REVIEWS_PAGE_SIZE = 5
+_CACHED_BOT_USERNAME: str | None = None
+
+
+async def get_bot_username_cached(bot: Bot) -> str | None:
+    """Возвращает username бота с однократным запросом к Telegram API."""
+    global _CACHED_BOT_USERNAME
+    if _CACHED_BOT_USERNAME:
+        return _CACHED_BOT_USERNAME
+    try:
+        me = await bot.get_me()
+        if me and me.username:
+            _CACHED_BOT_USERNAME = me.username
+            return _CACHED_BOT_USERNAME
+    except Exception as e:
+        logger.debug(f"Could not fetch bot username for deep-links: {e}")
+    return None
 from app.states import DealReviewStates
 from app.utils import format_amount
 
@@ -241,16 +265,25 @@ async def process_deal_review_text(message: Message, state: FSMContext, bot: Bot
     seller_label = format_seller_label(deal.get("seller_username"), deal.get("seller_telegram_id"))
     title = deal.get("title") or "Товар на бирже"
 
+    offer_id = deal.get("offer_id")
+    offer_chat_id = deal.get("offer_chat_id")
+    offer_message_id = deal.get("offer_message_id")
+    offer_url = build_telegram_post_url(offer_chat_id, offer_message_id)
+    seller_id = deal.get("seller_id")
+
     # Сначала резервируем отзыв в БД (защита от двойной отправки/накрутки)
     review_id = await db.save_deal_review(
         tx_id=tx_id,
         buyer_id=deal["buyer_id"],
-        seller_id=deal.get("seller_id"),
+        seller_id=seller_id,
         offer_title=title,
         review_text=cleaned,
         hashtag=hashtag,
         group_message_id=None,
         reward_amount=Decimal("0"),
+        offer_id=offer_id,
+        offer_chat_id=offer_chat_id,
+        offer_message_id=offer_message_id,
     )
     await state.clear()
     if not review_id:
@@ -264,15 +297,37 @@ async def process_deal_review_text(message: Message, state: FSMContext, bot: Bot
         seller_label=seller_label,
         review_text=cleaned,
         hashtag=hashtag,
+        offer_id=offer_id,
+        offer_url=offer_url,
     )
+    bot_username = await get_bot_username_cached(bot)
+    profile_url = f"https://t.me/{bot_username}?start=profile_{seller_id}" if (bot_username and seller_id) else None
+    review_kb = get_review_group_keyboard(offer_url=offer_url, profile_url=profile_url)
     sent_group_msg = None
     try:
-        send_kwargs = {"chat_id": MAIN_GROUP_ID, "text": group_post, "parse_mode": "HTML"}
+        send_kwargs = {
+            "chat_id": MAIN_GROUP_ID,
+            "text": group_post,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if review_kb:
+            send_kwargs["reply_markup"] = review_kb
         if thread_id and int(thread_id) > 0:
             send_kwargs["message_thread_id"] = int(thread_id)
         sent_group_msg = await bot.send_message(**send_kwargs)
     except Exception as e:
         logger.warning(f"Could not publish deal review {tx_id} to group: {e}")
+
+    # Обновляем счётчик «Отзывы (N)» на активном посте товара в Игромаркете
+    if offer_id:
+        try:
+            offer = await db.get_offer(int(offer_id))
+            if offer and offer.get("status") == "active" and offer.get("chat_id") and offer.get("message_id"):
+                from app.handlers.offer_handlers import _sync_offer_group_message
+                await _sync_offer_group_message(bot, offer)
+        except Exception as e:
+            logger.debug(f"Could not refresh offer {offer_id} review counter: {e}")
 
     # Начисляем бонус напрямую по существующему правилу хэштега из БД
     awarded_amount = Decimal("0")
@@ -340,3 +395,108 @@ async def process_deal_review_text(message: Message, state: FSMContext, bot: Bot
         parse_mode="HTML",
         reply_markup=get_back_to_menu_keyboard(),
     )
+
+
+async def show_public_profile(target: Message | CallbackQuery, user_id: int, page: int = 0):
+    """Показывает публичную карточку участника (сделки, активные лоты и отзывы без приватных финансов)."""
+    page = max(0, int(page))
+    profile = await db.get_user_public_profile(int(user_id))
+    if not profile:
+        text = "Участник не найден."
+        kb = get_back_to_menu_keyboard()
+    else:
+        total_reviews = int(profile.get("reviews_count") or 0)
+        total_pages = max(1, (total_reviews + PROFILE_REVIEWS_PAGE_SIZE - 1) // PROFILE_REVIEWS_PAGE_SIZE)
+        page = min(page, total_pages - 1)
+        reviews = await db.get_seller_reviews(
+            int(user_id),
+            limit=PROFILE_REVIEWS_PAGE_SIZE,
+            offset=page * PROFILE_REVIEWS_PAGE_SIZE,
+        )
+        text = format_profile_card_text(
+            profile,
+            reviews,
+            page=page,
+            page_size=PROFILE_REVIEWS_PAGE_SIZE,
+            total_reviews=total_reviews,
+        )
+        kb = get_profile_card_keyboard(int(user_id), page=page, total_pages=total_pages)
+
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        except TelegramBadRequest:
+            await target.message.answer(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+
+
+async def show_offer_reviews(target: Message | CallbackQuery, offer_id: int, page: int = 0):
+    """Показывает отзывы по конкретному лоту (и ссылку на все отзывы о продавце)."""
+    page = max(0, int(page))
+    offer = await db.get_offer(int(offer_id))
+    total_reviews = await db.get_offer_reviews_count(int(offer_id))
+    total_pages = max(1, (total_reviews + PROFILE_REVIEWS_PAGE_SIZE - 1) // PROFILE_REVIEWS_PAGE_SIZE)
+    page = min(page, total_pages - 1)
+    reviews = await db.get_offer_reviews(
+        int(offer_id),
+        limit=PROFILE_REVIEWS_PAGE_SIZE,
+        offset=page * PROFILE_REVIEWS_PAGE_SIZE,
+    )
+
+    if not offer and not reviews:
+        text = "По этому лоту пока нет отзывов."
+        kb = get_back_to_menu_keyboard()
+    else:
+        if offer:
+            title = offer.get("title") or "Товар на бирже"
+            seller_id = offer.get("seller_id")
+            seller_label = format_seller_label(offer.get("seller_username"), offer.get("seller_telegram_id"))
+            offer_url = build_telegram_post_url(offer.get("chat_id"), offer.get("message_id"))
+        else:
+            first = reviews[0]
+            title = first.get("offer_title") or "Товар на бирже"
+            seller_id = first.get("seller_id")
+            seller_profile = await db.get_user_public_profile(int(seller_id)) if seller_id else None
+            seller_label = format_seller_label(
+                seller_profile.get("username") if seller_profile else None,
+                seller_profile.get("telegram_id") if seller_profile else None,
+            )
+            offer_url = build_telegram_post_url(first.get("offer_chat_id"), first.get("offer_message_id"))
+
+        text = format_offer_reviews_text(
+            offer_title=title,
+            seller_label=seller_label,
+            reviews=reviews,
+            offer_url=offer_url,
+            page=page,
+            page_size=PROFILE_REVIEWS_PAGE_SIZE,
+            total_reviews=total_reviews,
+        )
+        kb = get_offer_reviews_keyboard(
+            offer_id=int(offer_id),
+            seller_id=int(seller_id) if seller_id else None,
+            page=page,
+            total_pages=total_pages,
+            offer_url=offer_url,
+        )
+
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        except TelegramBadRequest:
+            await target.message.answer(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+
+
+@router.callback_query(ReputationAction.filter(F.action == "profile"))
+async def process_reputation_profile(callback: CallbackQuery, callback_data: ReputationAction):
+    await show_public_profile(callback, callback_data.target_id, page=callback_data.page)
+
+
+@router.callback_query(ReputationAction.filter(F.action == "offer_revs"))
+async def process_reputation_offer_reviews(callback: CallbackQuery, callback_data: ReputationAction):
+    await show_offer_reviews(callback, callback_data.target_id, page=callback_data.page)

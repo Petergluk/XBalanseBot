@@ -1,8 +1,14 @@
 # tests/test_deal_reviews.py
 import unittest
+from datetime import datetime, timezone
 
 from app.services.deal_reviews import (
+    build_telegram_post_url,
     format_buyer_label,
+    format_lot_hashtag,
+    format_offer_reviews_text,
+    format_offer_title_link,
+    format_profile_card_text,
     format_review_group_post,
     format_seller_label,
     normalize_hashtag,
@@ -44,17 +50,70 @@ class TestDealReviews(unittest.TestCase):
         self.assertEqual(err, "too_long")
         self.assertEqual(len(cleaned), 50)
 
-    def test_format_review_group_post_escapes_html_and_adds_tag(self):
+    def test_build_telegram_post_url_and_lot_hashtag(self):
+        self.assertEqual(build_telegram_post_url(-1001234567890, 42), "https://t.me/c/1234567890/42")
+        self.assertIsNone(build_telegram_post_url(-1001234567890, None))
+        self.assertIsNone(build_telegram_post_url(None, 42))
+        self.assertEqual(format_lot_hashtag(42), "лот_42")
+        self.assertIsNone(format_lot_hashtag(None))
+
+    def test_format_review_group_post_escapes_html_adds_link_and_tags(self):
         post = format_review_group_post(
             title="Разбор <причинности>",
             buyer_label="@alice",
             seller_label="@bob",
             review_text="Очень помогло & <классно>",
             hashtag="#Фидбэк",
+            offer_id=17,
+            offer_url="https://t.me/c/12345/99",
         )
-        self.assertIn("«Разбор &lt;причинности&gt;»", post)
+        self.assertIn('<a href="https://t.me/c/12345/99">«Разбор &lt;причинности&gt;»</a>', post)
         self.assertIn("Очень помогло &amp; &lt;классно&gt;", post)
-        self.assertTrue(post.endswith("#фидбэк"))
+        self.assertTrue(post.endswith("#фидбэк #лот_17"))
+
+    def test_format_profile_card_hides_private_fields_and_keeps_deleted_offer_reviews(self):
+        profile = {
+            "username": "bob",
+            "telegram_id": 222,
+            "balance": -9999,
+            "completed_sales_count": 7,
+            "active_offers_count": 2,
+            "reviews_count": 1,
+        }
+        reviews = [
+            {
+                "offer_title": "Старая удалённая практика",
+                "offer_chat_id": None,
+                "offer_message_id": None,
+                "buyer_username": "alice",
+                "review_text": "Очень бережно и глубоко.",
+                "created_at": datetime(2026, 12, 20, tzinfo=timezone.utc),
+            }
+        ]
+        card = format_profile_card_text(profile, reviews)
+        self.assertIn("@bob", card)
+        self.assertIn("7", card)
+        self.assertIn("Старая удалённая практика", card)
+        self.assertIn("20.12.2026 · @alice", card)
+        self.assertNotIn("-9999", card)
+
+    def test_format_offer_reviews_text(self):
+        text = format_offer_reviews_text(
+            offer_title="Консультация",
+            seller_label="@bob",
+            reviews=[
+                {
+                    "buyer_username": "alice",
+                    "review_text": "Понятно и по делу",
+                    "created_at": datetime(2026, 12, 21, tzinfo=timezone.utc),
+                }
+            ],
+            offer_url="https://t.me/c/123/45",
+            total_reviews=1,
+        )
+        self.assertIn('<a href="https://t.me/c/123/45">«Консультация»</a>', text)
+        self.assertIn("Понятно и по делу", text)
+        self.assertEqual(format_offer_title_link("Без ссылки", None), "«Без ссылки»")
 
     def test_labels(self):
         self.assertEqual(format_buyer_label("alice", "Alice", 123), "@alice")

@@ -153,6 +153,20 @@ async def _route_start_payload(target: Message | CallbackQuery, payload: str, us
         from app.handlers.event_handlers import cmd_event
         await cmd_event(target)
         return True
+    if payload.startswith("profile_"):
+        raw_uid = payload.removeprefix("profile_").strip()
+        if raw_uid.isdigit():
+            from app.handlers.deal_handlers import show_public_profile
+            await show_public_profile(target, int(raw_uid), page=0)
+            return True
+        return False
+    if payload.startswith("offer_rev_"):
+        raw_oid = payload.removeprefix("offer_rev_").strip()
+        if raw_oid.isdigit():
+            from app.handlers.deal_handlers import show_offer_reviews
+            await show_offer_reviews(target, int(raw_oid), page=0)
+            return True
+        return False
     return False
 
 

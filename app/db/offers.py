@@ -185,11 +185,11 @@ class OfferRepository(BaseRepository):
                     (price, price, seller['id'])
                 )
                 
-                # 7. Записываем транзакцию
+                # 7. Записываем транзакцию (сохраняем offer_id без каскадного удаления)
                 comment = f"Покупка товара: {offer['title']}"
                 tx_cur = await conn.execute(
-                    "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s) RETURNING id",
-                    (buyer['id'], seller['id'], price, comment)
+                    "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment, offer_id) VALUES (%s, %s, %s, 'purchase', %s, %s) RETURNING id",
+                    (buyer['id'], seller['id'], price, comment, offer_id)
                 )
                 tx_row = await tx_cur.fetchone()
                 tx_id = tx_row[0] if tx_row else None
@@ -306,8 +306,8 @@ class OfferRepository(BaseRepository):
                     )
                     comment = f"Оплата по запросу: {offer['title']}"
                     tx_cur = await conn.execute(
-                        "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment) VALUES (%s, %s, %s, 'purchase', %s) RETURNING id",
-                        (author['id'], responder['id'], price, comment)
+                        "INSERT INTO transactions (from_user_id, to_user_id, amount, type, comment, offer_id) VALUES (%s, %s, %s, 'purchase', %s, %s) RETURNING id",
+                        (author['id'], responder['id'], price, comment, offer_id)
                     )
                     tx_row = await tx_cur.fetchone()
                     tx_id = tx_row[0] if tx_row else None
@@ -456,6 +456,9 @@ class OfferRepository(BaseRepository):
                               t.amount AS price,
                               t.created_at,
                               t.fulfilled_at,
+                              COALESCE(t.offer_id, lo.id) AS offer_id,
+                              COALESCE(o.chat_id, lo.chat_id) AS offer_chat_id,
+                              COALESCE(o.message_id, lo.message_id) AS offer_message_id,
                               b.id AS buyer_id,
                               b.telegram_id AS buyer_telegram_id,
                               b.username AS buyer_username,
@@ -465,6 +468,16 @@ class OfferRepository(BaseRepository):
                        FROM transactions t
                        LEFT JOIN users b ON t.from_user_id = b.id
                        LEFT JOIN users s ON t.to_user_id = s.id
+                       LEFT JOIN offers o ON o.id = t.offer_id
+                       LEFT JOIN LATERAL (
+                           SELECT o2.id, o2.chat_id, o2.message_id
+                           FROM offers o2
+                           WHERE t.offer_id IS NULL
+                             AND o2.seller_id = t.to_user_id
+                             AND LOWER(TRIM(o2.title)) = LOWER(TRIM(REGEXP_REPLACE(COALESCE(t.comment, ''), '^(Покупка товара|Оплата по запросу):\s*', '')))
+                           ORDER BY o2.created_at DESC
+                           LIMIT 1
+                       ) lo ON TRUE
                        WHERE t.id = %s AND t.type = 'purchase'""",
                     (tx_id,),
                 )
@@ -514,6 +527,9 @@ class OfferRepository(BaseRepository):
         hashtag: str,
         group_message_id: Optional[int] = None,
         reward_amount=0,
+        offer_id: Optional[int] = None,
+        offer_chat_id: Optional[int] = None,
+        offer_message_id: Optional[int] = None,
     ) -> Optional[int]:
         """Сохраняет отзыв по сделке в БД (не более одного отзыва на транзакцию)."""
         from decimal import Decimal
@@ -521,8 +537,9 @@ class OfferRepository(BaseRepository):
             async with conn.cursor() as cur:
                 await cur.execute(
                     """INSERT INTO deal_reviews
-                           (transaction_id, buyer_id, seller_id, offer_title, review_text, hashtag, group_message_id, reward_amount)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                           (transaction_id, buyer_id, seller_id, offer_title, review_text, hashtag,
+                            group_message_id, reward_amount, offer_id, offer_chat_id, offer_message_id)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (transaction_id) DO NOTHING
                        RETURNING id""",
                     (
@@ -534,6 +551,9 @@ class OfferRepository(BaseRepository):
                         hashtag,
                         group_message_id,
                         Decimal(str(reward_amount or 0)),
+                        offer_id,
+                        offer_chat_id,
+                        offer_message_id,
                     ),
                 )
                 row = await cur.fetchone()
@@ -556,17 +576,78 @@ class OfferRepository(BaseRepository):
                 (Decimal(str(reward_amount or 0)), group_message_id, tx_id),
             )
 
-    async def get_seller_reviews(self, seller_id: int, limit: int = 10):
-        """Возвращает последние отзывы о сделках продавца."""
+    async def get_seller_reviews(self, seller_id: int, limit: int = 5, offset: int = 0):
+        """Возвращает отзывы о сделках продавца с безопасным fallback на ссылки оффера."""
         async with self.pool.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    """SELECT r.*, b.username AS buyer_username
+                    """SELECT r.*,
+                              b.username AS buyer_username,
+                              b.telegram_id AS buyer_telegram_id,
+                              COALESCE(o.chat_id, r.offer_chat_id) AS offer_chat_id,
+                              COALESCE(o.message_id, r.offer_message_id) AS offer_message_id
                        FROM deal_reviews r
                        LEFT JOIN users b ON r.buyer_id = b.id
+                       LEFT JOIN offers o ON o.id = r.offer_id
                        WHERE r.seller_id = %s
                        ORDER BY r.created_at DESC
-                       LIMIT %s""",
-                    (seller_id, limit),
+                       LIMIT %s OFFSET %s""",
+                    (seller_id, limit, offset),
                 )
                 return await cur.fetchall() or []
+
+    async def get_seller_reviews_count(self, seller_id: int) -> int:
+        """Возвращает общее число отзывов, оставленных о продавце."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT COUNT(*) FROM deal_reviews WHERE seller_id = %s", (seller_id,))
+                row = await cur.fetchone()
+                return int(row[0]) if row else 0
+
+    async def get_offer_reviews(self, offer_id: int, limit: int = 5, offset: int = 0):
+        """Возвращает отзывы по конкретному объявлению (по offer_id)."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """SELECT r.*,
+                              b.username AS buyer_username,
+                              b.telegram_id AS buyer_telegram_id,
+                              COALESCE(o.chat_id, r.offer_chat_id) AS offer_chat_id,
+                              COALESCE(o.message_id, r.offer_message_id) AS offer_message_id
+                       FROM deal_reviews r
+                       LEFT JOIN users b ON r.buyer_id = b.id
+                       LEFT JOIN offers o ON o.id = r.offer_id
+                       WHERE r.offer_id = %s
+                       ORDER BY r.created_at DESC
+                       LIMIT %s OFFSET %s""",
+                    (offer_id, limit, offset),
+                )
+                return await cur.fetchall() or []
+
+    async def get_offer_reviews_count(self, offer_id: int) -> int:
+        """Возвращает число отзывов по конкретному объявлению."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT COUNT(*) FROM deal_reviews WHERE offer_id = %s", (offer_id,))
+                row = await cur.fetchone()
+                return int(row[0]) if row else 0
+
+    async def get_user_public_profile(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """Возвращает публичную сводку участника для карточки репутации (без приватных финансов)."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """SELECT u.id,
+                              u.telegram_id,
+                              u.username,
+                              (SELECT COUNT(*) FROM transactions t
+                               WHERE t.to_user_id = u.id AND t.type = 'purchase') AS completed_sales_count,
+                              (SELECT COUNT(*) FROM offers o
+                               WHERE o.seller_id = u.id AND o.status = 'active') AS active_offers_count,
+                              (SELECT COUNT(*) FROM deal_reviews r
+                               WHERE r.seller_id = u.id) AS reviews_count
+                       FROM users u
+                       WHERE u.id = %s""",
+                    (user_id,),
+                )
+                return await cur.fetchone()

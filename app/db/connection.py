@@ -209,9 +209,18 @@ class ConnectionManager(BaseRepository):
                         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
+                await cur.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS offer_id INTEGER DEFAULT NULL")
+                await cur.execute("ALTER TABLE deal_reviews ADD COLUMN IF NOT EXISTS offer_id INTEGER DEFAULT NULL")
+                await cur.execute("ALTER TABLE deal_reviews ADD COLUMN IF NOT EXISTS offer_chat_id BIGINT DEFAULT NULL")
+                await cur.execute("ALTER TABLE deal_reviews ADD COLUMN IF NOT EXISTS offer_message_id BIGINT DEFAULT NULL")
                 await cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_deal_reviews_seller_created
                     ON deal_reviews (seller_id, created_at DESC)
+                """)
+                await cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_deal_reviews_offer_id
+                    ON deal_reviews (offer_id)
+                    WHERE offer_id IS NOT NULL
                 """)
 
                 # Безопасность Supabase: включаем RLS на всех таблицах public (в т.ч. созданных выше)

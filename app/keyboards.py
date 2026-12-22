@@ -24,7 +24,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.callbacks import (
     GeneralAction, ActivityAction, ActivityEditAction, EventAction,
     EventEditAction, EventCreationAction, EventScheduleOverrideAction, SettingsAction, TransferAction,
-    ConfirmDeleteAction, OfferAction, HelpAction, PrepayAction, DealAction
+    ConfirmDeleteAction, OfferAction, HelpAction, PrepayAction, DealAction, ReputationAction
 )
 from app.utils import get_next_run_time, format_weekdays, parse_weekdays, WEEKDAYS_SHORT_RU
 from app.lexicon import LEXICON_RU
@@ -1007,8 +1007,16 @@ def get_request_budget_skip_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_offer_group_keyboard(offer_id: int, price, offer_type: str = "offer") -> InlineKeyboardMarkup:
-    """Создает клавиатуру для объявления в группе: Купить (для предложения) или Откликнуться (для запроса), Изменить и Снять."""
+def get_offer_group_keyboard(
+    offer_id: int,
+    price,
+    offer_type: str = "offer",
+    reviews_url: str | None = None,
+    reviews_count: int = 0,
+    profile_url: str | None = None,
+    seller_reviews_count: int = 0,
+) -> InlineKeyboardMarkup:
+    """Создает клавиатуру для объявления в группе (включая ссылки на отзывы и профиль продавца)."""
     from app.config import CURRENCY_SYMBOL
     from app.utils import format_amount
     from decimal import Decimal
@@ -1024,10 +1032,85 @@ def get_offer_group_keyboard(offer_id: int, price, offer_type: str = "offer") ->
     else:
         btn_text = LEXICON_RU["btn_buy_offer"].format(price=price_str, currency_symbol=CURRENCY_SYMBOL)
         builder.row(InlineKeyboardButton(text=btn_text, callback_data=OfferAction(action="buy", offer_id=offer_id).pack()))
+    rep_btns = []
+    if reviews_url and reviews_count > 0:
+        rep_btns.append(InlineKeyboardButton(text=f"Отзывы ({reviews_count})", url=reviews_url))
+    if profile_url:
+        prof_label = f"Профиль и отзывы ({seller_reviews_count})" if (seller_reviews_count > 0 and not rep_btns) else "Профиль продавца"
+        rep_btns.append(InlineKeyboardButton(text=prof_label, url=profile_url))
+    if rep_btns:
+        builder.row(*rep_btns)
     builder.row(
         InlineKeyboardButton(text="✏️ Изменить", callback_data=OfferAction(action="edit", offer_id=offer_id).pack()),
         InlineKeyboardButton(text="❌ Снять с публикации", callback_data=OfferAction(action="cancel", offer_id=offer_id).pack()),
     )
+    return builder.as_markup()
+
+
+def get_sold_offer_group_keyboard(profile_url: str | None = None, seller_reviews_count: int = 0) -> InlineKeyboardMarkup | None:
+    """Клавиатура на проданном лоте: оставляет ссылку на профиль и отзывы продавца."""
+    if not profile_url:
+        return None
+    builder = InlineKeyboardBuilder()
+    label = f"Профиль и отзывы ({seller_reviews_count})" if seller_reviews_count > 0 else "Профиль продавца"
+    builder.row(InlineKeyboardButton(text=label, url=profile_url))
+    return builder.as_markup()
+
+
+def get_review_group_keyboard(offer_url: str | None = None, profile_url: str | None = None) -> InlineKeyboardMarkup | None:
+    """Кнопки под опубликованным отзывом в топике фидбэков."""
+    btns = []
+    if offer_url:
+        btns.append(InlineKeyboardButton(text="К товару", url=offer_url))
+    if profile_url:
+        btns.append(InlineKeyboardButton(text="Профиль продавца", url=profile_url))
+    if not btns:
+        return None
+    builder = InlineKeyboardBuilder()
+    builder.row(*btns)
+    return builder.as_markup()
+
+
+def get_profile_card_keyboard(user_id: int, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    """Пагинация отзывов в публичной карточке участника."""
+    builder = InlineKeyboardBuilder()
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="← Назад", callback_data=ReputationAction(action="profile", target_id=user_id, page=page - 1).pack()))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton(text="Далее →", callback_data=ReputationAction(action="profile", target_id=user_id, page=page + 1).pack()))
+        if nav:
+            builder.row(*nav)
+    builder.row(InlineKeyboardButton(text="В главное меню", callback_data=GeneralAction(action="main_menu").pack()))
+    return builder.as_markup()
+
+
+def get_offer_reviews_keyboard(
+    offer_id: int,
+    seller_id: int | None,
+    page: int,
+    total_pages: int,
+    offer_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Пагинация отзывов о конкретном товаре + переход в профиль продавца."""
+    builder = InlineKeyboardBuilder()
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="← Назад", callback_data=ReputationAction(action="offer_revs", target_id=offer_id, page=page - 1).pack()))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton(text="Далее →", callback_data=ReputationAction(action="offer_revs", target_id=offer_id, page=page + 1).pack()))
+        if nav:
+            builder.row(*nav)
+    extra = []
+    if offer_url:
+        extra.append(InlineKeyboardButton(text="К посту товара", url=offer_url))
+    if seller_id:
+        extra.append(InlineKeyboardButton(text="Все отзывы о продавце", callback_data=ReputationAction(action="profile", target_id=seller_id, page=0).pack()))
+    if extra:
+        builder.row(*extra)
+    builder.row(InlineKeyboardButton(text="В главное меню", callback_data=GeneralAction(action="main_menu").pack()))
     return builder.as_markup()
 
 

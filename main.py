@@ -238,6 +238,7 @@ async def setup_bot_commands(bot: Bot):
     # вместо широкой нижней панели ReplyKeyboardMarkup во весь экран.
     private_user_commands = [
         BotCommand(command="menu", description="🏠 Главное меню"),
+        BotCommand(command="profile", description="Мой профиль и отзывы"),
         BotCommand(command="help", description="📖 Справка и описание орфов"),
     ]
     group_commands = [

@@ -317,15 +317,13 @@ async def process_deal_review_text(message: Message, state: FSMContext, bot: Bot
     except Exception as e:
         logger.warning(f"Could not publish deal review {tx_id} to group: {e}")
 
-    # Обновляем счётчик «Отзывы (N)» на активном посте товара в Игромаркете
-    if offer_id:
+    # Обновляем кнопки «Отзывы (N)» и «Профиль и отзывы (M)» на всех активных и проданных лотах продавца
+    if seller_id:
         try:
-            offer = await db.get_offer(int(offer_id))
-            if offer and offer.get("status") == "active" and offer.get("chat_id") and offer.get("message_id"):
-                from app.handlers.offer_handlers import _sync_offer_group_message
-                await _sync_offer_group_message(bot, offer)
+            from app.handlers.offer_handlers import _refresh_seller_offer_keyboards
+            await _refresh_seller_offer_keyboards(bot, int(seller_id))
         except Exception as e:
-            logger.debug(f"Could not refresh offer {offer_id} review counter: {e}")
+            logger.debug(f"Could not refresh seller {seller_id} offer counters: {e}")
 
     # Начисляем бонус напрямую по существующему правилу хэштега из БД
     awarded_amount = Decimal("0")
@@ -417,6 +415,7 @@ async def show_public_profile(target: Message | CallbackQuery, user_id: int, pag
             page=page,
             page_size=PROFILE_REVIEWS_PAGE_SIZE,
             total_reviews=total_reviews,
+            group_chat_id=MAIN_GROUP_ID,
         )
         kb = get_profile_card_keyboard(int(user_id), page=page, total_pages=total_pages)
 
@@ -471,6 +470,7 @@ async def show_offer_reviews(target: Message | CallbackQuery, offer_id: int, pag
             page=page,
             page_size=PROFILE_REVIEWS_PAGE_SIZE,
             total_reviews=total_reviews,
+            group_chat_id=MAIN_GROUP_ID,
         )
         kb = get_offer_reviews_keyboard(
             offer_id=int(offer_id),

@@ -1067,13 +1067,27 @@ def get_offer_group_keyboard(
     return builder.as_markup()
 
 
-def get_sold_offer_group_keyboard(profile_url: str | None = None, seller_reviews_count: int = 0) -> InlineKeyboardMarkup | None:
-    """Клавиатура на проданном лоте: оставляет ссылку на профиль и отзывы продавца."""
-    if not profile_url:
+def get_sold_offer_group_keyboard(
+    profile_url: str | None = None,
+    seller_reviews_count: int = 0,
+    reviews_url: str | None = None,
+    reviews_count: int = 0,
+) -> InlineKeyboardMarkup | None:
+    """Клавиатура на проданном лоте: оставляет кнопки отзывов этого лота и профиля продавца."""
+    btns = []
+    if reviews_url and reviews_count > 0:
+        btns.append(InlineKeyboardButton(text=f"Отзывы ({reviews_count})", url=reviews_url))
+    if profile_url:
+        label = (
+            f"Профиль и отзывы ({seller_reviews_count})"
+            if (seller_reviews_count > 0 and not btns)
+            else "Профиль продавца"
+        )
+        btns.append(InlineKeyboardButton(text=label, url=profile_url))
+    if not btns:
         return None
     builder = InlineKeyboardBuilder()
-    label = f"Профиль и отзывы ({seller_reviews_count})" if seller_reviews_count > 0 else "Профиль продавца"
-    builder.row(InlineKeyboardButton(text=label, url=profile_url))
+    builder.row(*btns)
     return builder.as_markup()
 
 

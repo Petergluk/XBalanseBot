@@ -632,6 +632,23 @@ class OfferRepository(BaseRepository):
                 row = await cur.fetchone()
                 return int(row[0]) if row else 0
 
+    async def get_seller_offers_with_group_posts(self, seller_id: int, limit: int = 30):
+        """Возвращает активные и проданные лоты продавца, опубликованные в группе."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """SELECT id, seller_id, status, price, offer_type, chat_id, message_id
+                       FROM offers
+                       WHERE seller_id = %s
+                         AND status IN ('active', 'sold')
+                         AND chat_id IS NOT NULL
+                         AND message_id IS NOT NULL
+                       ORDER BY id DESC
+                       LIMIT %s""",
+                    (seller_id, limit),
+                )
+                return await cur.fetchall() or []
+
     async def get_user_public_profile(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Возвращает публичную сводку участника для карточки репутации (без приватных финансов)."""
         async with self.pool.connection() as conn:

@@ -126,5 +126,29 @@ class TestDealReviews(unittest.TestCase):
         self.assertEqual(format_seller_label(None, None), "участника")
 
 
+    def test_profile_truncation_is_html_safe_and_links_full_post(self):
+        long_text = "word " * 98 + '"quoted" ' * 10
+        profile = {"telegram_id": 1, "username": "seller", "completed_sales_count": 1, "active_offers_count": 1, "reviews_count": 1}
+        reviews = [{
+            "offer_title": "Консультация",
+            "buyer_username": "buyer",
+            "buyer_telegram_id": 2,
+            "review_text": long_text,
+            "group_message_id": 777,
+            "created_at": "2026-12-23",
+        }]
+        rendered = format_profile_card_text(profile, reviews, group_chat_id=-1001234567890)
+        self.assertIn("https://t.me/c/1234567890/777", rendered)
+        self.assertIn("Читать полностью →", rendered)
+        # Не должно быть разорванных HTML-сущностей вида &quo... или &am...
+        import re
+        self.assertIsNone(re.search(r"&(?!lt;|gt;|amp;|quot;|#\d+;)[^\s]*\.\.\.", rendered))
+
+        # Короткий отзыв — без лишней ссылки
+        short_rev = [{**reviews[0], "review_text": "Всё супер!"}]
+        rendered_short = format_profile_card_text(profile, short_rev, group_chat_id=-1001234567890)
+        self.assertNotIn("Читать полностью →", rendered_short)
+
+
 if __name__ == "__main__":
     unittest.main()

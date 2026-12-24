@@ -156,7 +156,11 @@ def _format_review_date(value: Any) -> str:
     return str(value)[:10]
 
 
-def _format_single_review_block(rev: Dict[str, Any], include_title: bool = True) -> str:
+def _format_single_review_block(
+    rev: Dict[str, Any],
+    include_title: bool = True,
+    group_chat_id: Optional[int | str] = None,
+) -> str:
     date_str = _format_review_date(rev.get("created_at"))
     buyer = format_seller_label(rev.get("buyer_username"), rev.get("buyer_telegram_id"))
     header_parts = [p for p in [date_str, buyer] if p]
@@ -167,9 +171,14 @@ def _format_single_review_block(rev: Dict[str, Any], include_title: bool = True)
         top = f"<b>{title_html}</b>\n<i>{header}</i>" if header else f"<b>{title_html}</b>"
     else:
         top = f"<i>{header}</i>" if header else "<i>Отзыв</i>"
-    body = html.escape((rev.get("review_text") or "").strip())
-    if len(body) > 500:
-        body = body[:497] + "..."
+    raw_body = (rev.get("review_text") or "").strip()
+    is_truncated = len(raw_body) > 500
+    if is_truncated:
+        raw_body = raw_body[:497].rstrip() + "..."
+    body = html.escape(raw_body)
+    review_url = build_telegram_post_url(group_chat_id, rev.get("group_message_id"))
+    if is_truncated and review_url:
+        return f"{top}\n{body}\n<a href=\"{html.escape(review_url, quote=True)}\">Читать полностью →</a>"
     return f"{top}\n{body}"
 
 
@@ -179,6 +188,7 @@ def format_profile_card_text(
     page: int = 0,
     page_size: int = 5,
     total_reviews: Optional[int] = None,
+    group_chat_id: Optional[int | str] = None,
 ) -> str:
     """Формирует публичную карточку участника без приватных финансовых данных."""
     username = profile.get("username")
@@ -203,7 +213,7 @@ def format_profile_card_text(
         parts.append(f"<b>Отзывы{page_label}:</b>")
         for rev in reviews:
             parts.append("")
-            parts.append(_format_single_review_block(rev, include_title=True))
+            parts.append(_format_single_review_block(rev, include_title=True, group_chat_id=group_chat_id))
     else:
         parts.append("")
         parts.append("<i>Отзывов пока нет.</i>")
@@ -218,6 +228,7 @@ def format_offer_reviews_text(
     page: int = 0,
     page_size: int = 5,
     total_reviews: Optional[int] = None,
+    group_chat_id: Optional[int | str] = None,
 ) -> str:
     """Формирует список отзывов для конкретного лота."""
     title_html = format_offer_title_link(offer_title, offer_url)
@@ -232,7 +243,7 @@ def format_offer_reviews_text(
             parts.append(f"<i>Страница {page + 1} из {total_pages}</i>")
         for rev in reviews:
             parts.append("")
-            parts.append(_format_single_review_block(rev, include_title=False))
+            parts.append(_format_single_review_block(rev, include_title=False, group_chat_id=group_chat_id))
     else:
         parts.append("")
         parts.append("<i>На этот лот пока нет отзывов — посмотрите все отзывы о продавце в профиле.</i>")

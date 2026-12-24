@@ -69,20 +69,73 @@ async def _get_offer_group_kb_with_rep(bot: Bot, offer_id: int, price, offer_typ
     )
 
 
-async def _get_sold_group_kb_with_rep(bot: Bot, seller_id: int | None):
-    """Кнопка перехода в профиль и отзывы продавца на проданном лоте."""
-    if not seller_id:
+async def _get_sold_group_kb_with_rep(bot: Bot, seller_id: int | None, offer_id: int | None = None):
+    """Кнопки отзывов по лоту и профиля продавца на проданном лоте."""
+    if not seller_id and not offer_id:
         return None
     try:
         from app.handlers.deal_handlers import get_bot_username_cached
         bot_username = await get_bot_username_cached(bot)
         if bot_username:
-            seller_reviews_count = await db.get_seller_reviews_count(int(seller_id))
-            profile_url = f"https://t.me/{bot_username}?start=profile_{int(seller_id)}"
-            return get_sold_offer_group_keyboard(profile_url=profile_url, seller_reviews_count=seller_reviews_count)
+            reviews_url = None
+            offer_reviews_count = 0
+            if offer_id:
+                offer_reviews_count = await db.get_offer_reviews_count(int(offer_id))
+                if offer_reviews_count > 0:
+                    reviews_url = f"https://t.me/{bot_username}?start=offer_rev_{int(offer_id)}"
+            profile_url = None
+            seller_reviews_count = 0
+            if seller_id:
+                seller_reviews_count = await db.get_seller_reviews_count(int(seller_id))
+                profile_url = f"https://t.me/{bot_username}?start=profile_{int(seller_id)}"
+            return get_sold_offer_group_keyboard(
+                profile_url=profile_url,
+                seller_reviews_count=seller_reviews_count,
+                reviews_url=reviews_url,
+                reviews_count=offer_reviews_count,
+            )
     except Exception as e:
         logger.debug(f"Could not build sold reputation keyboard for seller {seller_id}: {e}")
     return None
+
+
+async def _refresh_seller_offer_keyboards(bot: Bot, seller_id: int, limit: int = 30) -> int:
+    """Обновляет только inline-кнопки репутации на всех активных и проданных лотах продавца в группе."""
+    import asyncio
+    offers = await db.get_seller_offers_with_group_posts(int(seller_id), limit=limit)
+    updated = 0
+    for offer in offers:
+        chat_id = offer.get("chat_id")
+        message_id = offer.get("message_id")
+        if not chat_id or not message_id:
+            continue
+        try:
+            if offer.get("status") == "active":
+                kb = await _get_offer_group_kb_with_rep(
+                    bot,
+                    offer["id"],
+                    offer["price"],
+                    offer_type=offer.get("offer_type") or "offer",
+                    seller_id=seller_id,
+                )
+            else:
+                kb = await _get_sold_group_kb_with_rep(bot, seller_id, offer_id=offer["id"])
+            if kb is None:
+                continue
+            await bot.edit_message_reply_markup(
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=kb,
+            )
+            updated += 1
+            await asyncio.sleep(0.05)
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                continue
+            logger.debug(f"Could not refresh offer {offer.get('id')} markup: {e}")
+        except Exception as e:
+            logger.debug(f"Unexpected error refreshing offer {offer.get('id')} markup: {e}")
+    return updated
 
 
 _ALLOWED_TG_TAG_RE = re.compile(
@@ -819,7 +872,7 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
                 currency_symbol=CURRENCY_SYMBOL
             )
             
-            sold_kb = await _get_sold_group_kb_with_rep(bot, seller.get('id'))
+            sold_kb = await _get_sold_group_kb_with_rep(bot, seller.get('id'), offer_id=offer.get('id'))
             try:
                 if callback.message.photo:
                     await bot.edit_message_caption(

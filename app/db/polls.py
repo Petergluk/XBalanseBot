@@ -20,14 +20,16 @@ class PollRepository(BaseRepository):
         description: Optional[str] = None,
         is_anonymous: bool = True,
         poll_type: str = "mj",
+        avail_scope: str = "weekend",
     ) -> int:
         clean_title = (title or "").strip()
         clean_desc = (description or "").strip() or None
         clean_options = [o.strip() for o in options if o and o.strip()]
-        clean_type = "schulze" if poll_type == "schulze" else "mj"
+        clean_type = poll_type if poll_type in ("schulze", "availability") else "mj"
+        clean_scope = avail_scope if avail_scope in ("weekend", "weekday", "both") else "weekend"
         if not clean_title:
             raise ValueError("empty_title")
-        if len(clean_options) < 2:
+        if clean_type != "availability" and len(clean_options) < 2:
             raise ValueError("not_enough_options")
 
         async with self.pool.connection() as conn:
@@ -35,11 +37,11 @@ class PollRepository(BaseRepository):
                 async with conn.cursor() as cur:
                     await cur.execute(
                         """
-                        INSERT INTO mj_polls (creator_id, title, description, is_anonymous, status, poll_type)
-                        VALUES (%s, %s, %s, %s, 'active', %s)
+                        INSERT INTO mj_polls (creator_id, title, description, is_anonymous, status, poll_type, avail_scope)
+                        VALUES (%s, %s, %s, %s, 'active', %s, %s)
                         RETURNING id
                         """,
-                        (creator_user_id, clean_title, clean_desc, bool(is_anonymous), clean_type),
+                        (creator_user_id, clean_title, clean_desc, bool(is_anonymous), clean_type, clean_scope),
                     )
                     poll_id = (await cur.fetchone())[0]
                     for pos, label in enumerate(clean_options):
@@ -90,8 +92,11 @@ class PollRepository(BaseRepository):
                         u.telegram_id AS creator_telegram_id,
                         u.username AS creator_username,
                         (
-                            CASE WHEN p.poll_type = 'schulze'
-                                THEN (SELECT COUNT(DISTINCT r.voter_telegram_id) FROM mj_poll_rankings r WHERE r.poll_id = p.id)
+                            CASE
+                                WHEN p.poll_type = 'availability'
+                                    THEN (SELECT COUNT(*) FROM avail_poll_responses a WHERE a.poll_id = p.id)
+                                WHEN p.poll_type = 'schulze'
+                                    THEN (SELECT COUNT(DISTINCT r.voter_telegram_id) FROM mj_poll_rankings r WHERE r.poll_id = p.id)
                                 ELSE (SELECT COUNT(DISTINCT v.voter_telegram_id) FROM mj_poll_votes v WHERE v.poll_id = p.id)
                             END
                         ) AS voters_count,
@@ -174,13 +179,16 @@ class PollRepository(BaseRepository):
             async with conn.cursor() as cur:
                 await cur.execute(
                     """
-                    SELECT CASE WHEN poll_type = 'schulze'
-                        THEN (SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_rankings WHERE poll_id = %s)
+                    SELECT CASE
+                        WHEN poll_type = 'availability'
+                            THEN (SELECT COUNT(*) FROM avail_poll_responses WHERE poll_id = %s)
+                        WHEN poll_type = 'schulze'
+                            THEN (SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_rankings WHERE poll_id = %s)
                         ELSE (SELECT COUNT(DISTINCT voter_telegram_id) FROM mj_poll_votes WHERE poll_id = %s)
                     END
                     FROM mj_polls WHERE id = %s
                     """,
-                    (int(poll_id), int(poll_id), int(poll_id)),
+                    (int(poll_id), int(poll_id), int(poll_id), int(poll_id)),
                 )
                 row = await cur.fetchone()
                 return int(row[0] or 0) if row else 0
@@ -346,6 +354,7 @@ class PollRepository(BaseRepository):
         description: Any = _UNSET,
         is_anonymous: Any = _UNSET,
         poll_type: Any = _UNSET,
+        avail_scope: Any = _UNSET,
     ) -> bool:
         """Обновляет поля неопубликованного активного опроса."""
         sets: List[str] = []
@@ -364,9 +373,13 @@ class PollRepository(BaseRepository):
             sets.append("is_anonymous = %s")
             params.append(bool(is_anonymous))
         if poll_type is not _UNSET:
-            clean_type = "schulze" if poll_type == "schulze" else "mj"
+            clean_type = poll_type if poll_type in ("schulze", "availability") else "mj"
             sets.append("poll_type = %s")
             params.append(clean_type)
+        if avail_scope is not _UNSET:
+            clean_scope = avail_scope if avail_scope in ("weekend", "weekday", "both") else "weekend"
+            sets.append("avail_scope = %s")
+            params.append(clean_scope)
         if not sets:
             return False
         params.append(int(poll_id))
@@ -416,6 +429,113 @@ class PollRepository(BaseRepository):
                             (int(poll_id), label, pos),
                         )
                     return True
+
+    # --- Опросы доступного времени (часовые пояса + битовые маски слотов) ---
+
+    async def get_user_availability_tz(self, user_telegram_id: int) -> Optional[int]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT utc_offset_hours FROM user_availability_tz WHERE user_telegram_id = %s",
+                    (int(user_telegram_id),),
+                )
+                row = await cur.fetchone()
+                return int(row[0]) if row is not None else None
+
+    async def save_user_availability_tz(self, user_telegram_id: int, utc_offset_hours: int) -> None:
+        oh = int(utc_offset_hours)
+        if not (-12 <= oh <= 14):
+            raise ValueError("invalid_utc_offset")
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO user_availability_tz (user_telegram_id, utc_offset_hours, updated_at)
+                VALUES (%s, %s, NOW())
+                ON CONFLICT (user_telegram_id)
+                DO UPDATE SET utc_offset_hours = EXCLUDED.utc_offset_hours, updated_at = NOW()
+                """,
+                (int(user_telegram_id), oh),
+            )
+
+    async def get_avail_poll_response(self, poll_id: int, voter_telegram_id: int) -> Optional[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT poll_id, voter_telegram_id, utc_offset_hours, sat_mask, sun_mask, wd_mask, updated_at
+                    FROM avail_poll_responses
+                    WHERE poll_id = %s AND voter_telegram_id = %s
+                    """,
+                    (int(poll_id), int(voter_telegram_id)),
+                )
+                return await cur.fetchone()
+
+    async def save_avail_poll_response(
+        self,
+        poll_id: int,
+        voter_telegram_id: int,
+        utc_offset_hours: int,
+        sat_mask: int,
+        sun_mask: int,
+        wd_mask: int,
+    ) -> bool:
+        oh = int(utc_offset_hours)
+        if not (-12 <= oh <= 14):
+            raise ValueError("invalid_utc_offset")
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO avail_poll_responses
+                        (poll_id, voter_telegram_id, utc_offset_hours, sat_mask, sun_mask, wd_mask, updated_at)
+                    SELECT p.id, %s, %s, %s, %s, %s, NOW()
+                    FROM mj_polls p
+                    WHERE p.id = %s AND p.status = 'active' AND p.poll_type = 'availability'
+                    ON CONFLICT (poll_id, voter_telegram_id) DO UPDATE
+                    SET utc_offset_hours = EXCLUDED.utc_offset_hours,
+                        sat_mask = EXCLUDED.sat_mask,
+                        sun_mask = EXCLUDED.sun_mask,
+                        wd_mask = EXCLUDED.wd_mask,
+                        updated_at = NOW()
+                    """,
+                    (
+                        int(voter_telegram_id),
+                        oh,
+                        int(sat_mask),
+                        int(sun_mask),
+                        int(wd_mask),
+                        int(poll_id),
+                    ),
+                )
+                return cur.rowcount > 0
+
+    async def get_avail_poll_responses(self, poll_id: int) -> List[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT voter_telegram_id, utc_offset_hours, sat_mask, sun_mask, wd_mask
+                    FROM avail_poll_responses
+                    WHERE poll_id = %s
+                    """,
+                    (int(poll_id),),
+                )
+                return await cur.fetchall() or []
+
+    async def get_avail_poll_open_responses(self, poll_id: int) -> List[Dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT r.voter_telegram_id, r.utc_offset_hours, r.sat_mask, r.sun_mask, r.wd_mask, u.username
+                    FROM avail_poll_responses r
+                    LEFT JOIN users u ON u.telegram_id = r.voter_telegram_id
+                    WHERE r.poll_id = %s
+                    ORDER BY r.updated_at DESC
+                    """,
+                    (int(poll_id),),
+                )
+                return await cur.fetchall() or []
 
     async def delete_mj_poll(self, poll_id: int) -> bool:
         async with self.pool.connection() as conn:

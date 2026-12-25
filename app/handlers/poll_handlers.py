@@ -19,6 +19,22 @@ from app.callbacks import GeneralAction, PollAction
 from app.config import MAIN_GROUP_ID
 from app.database import db
 from app.services.schulze import compute_schulze, format_schulze_results_html
+from app.services.availability_poll import (
+    ALL_SLOTS_MASK,
+    COMMON_UTC_OFFSETS,
+    SLOT_HOURS,
+    compute_availability_heatmap,
+    count_selected_slots,
+    format_availability_results_html,
+    format_local_hour_for_offset,
+    format_utc_offset,
+    next_scope,
+    normalize_scope,
+    scope_label,
+    slot_label,
+    toggle_slot_bit,
+    toggle_weekend_both,
+)
 from app.services.majority_judgment import (
     GRADES_META,
     ORDERED_GRADES,
@@ -46,11 +62,18 @@ RANK_EMOJIS = {
 
 
 def _poll_type(poll: Dict) -> str:
-    return "schulze" if poll.get("poll_type") == "schulze" else "mj"
+    raw = poll.get("poll_type")
+    if raw in ("schulze", "availability"):
+        return raw
+    return "mj"
 
 
 def _poll_type_label(ptype: str) -> str:
-    return "Метод Шульца (ранжирование)" if ptype == "schulze" else "Majority Judgment (1–5)"
+    if ptype == "schulze":
+        return "Метод Шульца (ранжирование)"
+    if ptype == "availability":
+        return "Удобное время (тепловая карта)"
+    return "Majority Judgment (1–5)"
 
 
 def _rank_icon(pos: int) -> str:
@@ -110,6 +133,16 @@ def _format_group_card_html(
 ) -> str:
     anon_label = "анонимное" if poll.get("is_anonymous", True) else "открытое"
     ptype = _poll_type(poll)
+    if ptype == "availability":
+        sc_lbl = scope_label(poll.get("avail_scope"))
+        lines = ["🕐 <b>Опрос удобного времени</b>", f"<b>{escape(poll['title'])}</b>"]
+        if poll.get("description"):
+            lines.append(f"<i>{escape(poll['description'])}</i>")
+        lines.append("")
+        lines.append(f"Дни: <b>{sc_lbl}</b> · {anon_label} · Ответило: <b>{voters_count}</b> чел.")
+        lines.append("")
+        lines.append("<i>Укажите свой часовой пояс и отметьте 2-часовые окна (06:00–00:00) — бот сам пересчитает всё в московское время и построит тепловую карту.</i>")
+        return "\n".join(lines)
     header = "🗳 <b>Голосование (Метод Шульца)</b>" if ptype == "schulze" else "🗳 <b>Голосование (Majority Judgment)</b>"
     hint = (
         "<i>Нажимайте на варианты по очереди — от самого желанного к менее желанному. Побеждает выбор большинства по матрице Шульца.</i>"
@@ -222,7 +255,7 @@ async def show_polls_menu(target: Message | CallbackQuery, page: int = 0) -> Non
     lines = [
         "🗳 <b>Голосования сообщества</b>",
         "",
-        "Поддерживаются два метода: <b>Majority Judgment</b> (оценки 1–5 по медиане) и <b>Метод Шульца</b> (ранжирование кликами).",
+        "Методы: <b>Шульце</b> (ранжирование), <b>Majority Judgment</b> (1–5 по медиане) и <b>Удобное время</b> (тепловая карта по MSK).",
     ]
     rows: List[List[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text="➕ Создать голосование", callback_data=PollAction(action="new").pack())]
@@ -235,7 +268,8 @@ async def show_polls_menu(target: Message | CallbackQuery, page: int = 0) -> Non
         lines.append("")
         for p in chunk:
             st = "🟢" if p["status"] == "active" else "🏁"
-            kind = "🔢" if _poll_type(p) == "schulze" else "📊"
+            pt = _poll_type(p)
+            kind = "🕐" if pt == "availability" else ("🔢" if pt == "schulze" else "📊")
             title_short = p["title"] if len(p["title"]) <= 34 else p["title"][:31] + "…"
             voters = int(p.get("voters_count") or 0)
             rows.append([
@@ -280,6 +314,7 @@ async def show_poll_card(target: Message | CallbackQuery, poll_id: int) -> None:
     ptype = _poll_type(poll)
     user_votes = await db.get_mj_user_votes(poll_id, user_tg_id) if ptype == "mj" else {}
     user_ranking = await db.get_mj_user_ranking(poll_id, user_tg_id) if ptype == "schulze" else []
+    user_avail = await db.get_avail_poll_response(poll_id, user_tg_id) if ptype == "availability" else None
     voters_count = await db.get_mj_voters_count(poll_id)
     can_manage = await _can_manage_poll(user_tg_id, poll)
     user_is_admin = await is_admin(user_tg_id)
@@ -298,7 +333,21 @@ async def show_poll_card(target: Message | CallbackQuery, poll_id: int) -> None:
         f"Статус: <b>{'идёт' if is_active else 'завершено'}</b> · {anon_label} · "
         f"Проголосовало: <b>{voters_count}</b> чел."
     )
-    if ptype == "schulze" and user_ranking:
+    if ptype == "availability":
+        sc = normalize_scope(poll.get("avail_scope"))
+        lines.append(f"Дни: <b>{scope_label(sc)}</b> · слоты по 2 часа (06:00–00:00 по вашему времени)")
+        if user_avail:
+            cnt = count_selected_slots(
+                user_avail.get("sat_mask", 0),
+                user_avail.get("sun_mask", 0),
+                user_avail.get("wd_mask", 0),
+                scope=sc,
+            )
+            lines.append("")
+            lines.append(
+                f"✅ Вы уже отметили время: <b>{cnt}</b> слот(ов) · пояс <b>{format_utc_offset(user_avail['utc_offset_hours'])}</b>"
+            )
+    elif ptype == "schulze" and user_ranking:
         opt_map = {int(o["id"]): o["label"] for o in options}
         lines.append("")
         lines.append("<b>Ваш порядок предпочтения:</b>")
@@ -325,7 +374,9 @@ async def show_poll_card(target: Message | CallbackQuery, poll_id: int) -> None:
 
     rows: List[List[InlineKeyboardButton]] = []
     if is_active:
-        if ptype == "schulze":
+        if ptype == "availability":
+            vote_label = "✏️ Изменить моё время" if user_avail else "🕐 Отметить удобное время"
+        elif ptype == "schulze":
             vote_label = "🔄 Переголосовать" if user_ranking else "🗳 Проголосовать"
         else:
             vote_label = "✏️ Изменить мои оценки" if len(user_votes) == len(options) and options else (
@@ -425,8 +476,21 @@ async def _show_vote_step(target: Message | CallbackQuery, poll_id: int, opt_idx
 
 async def _build_results_html(poll: Dict) -> tuple[str, int]:
     poll_id = int(poll["id"])
+    ptype = _poll_type(poll)
+    if ptype == "availability":
+        responses = await db.get_avail_poll_responses(poll_id)
+        sc = normalize_scope(poll.get("avail_scope"))
+        heatmap = compute_availability_heatmap(responses, scope=sc)
+        html_out = format_availability_results_html(
+            title=poll["title"],
+            heatmap=heatmap,
+            is_closed=(poll["status"] == "closed"),
+            is_anonymous=bool(poll.get("is_anonymous", True)),
+            description=poll.get("description"),
+        )
+        return html_out, heatmap["total_voters"]
     options = await db.get_mj_poll_options(poll_id)
-    if _poll_type(poll) == "schulze":
+    if ptype == "schulze":
         ballots = await db.get_mj_schulze_ballots(poll_id)
         outcome = compute_schulze(options, ballots)
         html_out = format_schulze_results_html(
@@ -602,6 +666,384 @@ async def _show_schulze_vote_screen(target: Message | CallbackQuery, poll_id: in
     await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
 
 
+def _default_avail_tab(scope: str) -> int:
+    return 1 if normalize_scope(scope) == "weekday" else 0
+
+
+async def _get_avail_draft(state: FSMContext, poll_id: int) -> Optional[Dict[str, int]]:
+    data = await state.get_data()
+    drafts = data.get("avail_drafts") or {}
+    raw = drafts.get(str(poll_id))
+    return dict(raw) if isinstance(raw, dict) else None
+
+
+async def _set_avail_draft(state: FSMContext, poll_id: int, draft: Dict[str, int]) -> None:
+    data = await state.get_data()
+    drafts = dict(data.get("avail_drafts") or {})
+    drafts[str(poll_id)] = {
+        "tz": int(draft.get("tz", 3)),
+        "sat": int(draft.get("sat", 0)) & ALL_SLOTS_MASK,
+        "sun": int(draft.get("sun", 0)) & ALL_SLOTS_MASK,
+        "wd": int(draft.get("wd", 0)) & ALL_SLOTS_MASK,
+        "tab": 1 if int(draft.get("tab", 0)) == 1 else 0,
+    }
+    await state.update_data(avail_drafts=drafts)
+
+
+async def _clear_avail_draft(state: FSMContext, poll_id: int) -> None:
+    data = await state.get_data()
+    drafts = dict(data.get("avail_drafts") or {})
+    if str(poll_id) in drafts:
+        drafts.pop(str(poll_id), None)
+        await state.update_data(avail_drafts=drafts)
+
+
+async def _show_avail_tz_picker(target: Message | CallbackQuery, poll_id: int, current_tz: Optional[int] = None) -> None:
+    poll = await db.get_mj_poll(poll_id)
+    if not poll:
+        await show_poll_card(target, poll_id)
+        return
+    lines = [
+        f"🕐 <b>Сколько у вас сейчас времени?</b>",
+        f"<i>{escape(poll['title'])}</i>",
+        "",
+        "Выберите кнопку с вашим текущим часом — бот сам пересчитает все слоты к московскому времени (МСК) и запомнит выбор для будущих опросов:",
+    ]
+    rows: List[List[InlineKeyboardButton]] = []
+    pair: List[InlineKeyboardButton] = []
+    for idx, (offset, label) in enumerate(COMMON_UTC_OFFSETS):
+        hhmm = format_local_hour_for_offset(offset)
+        mark = "✅ " if current_tz is not None and int(current_tz) == offset else ""
+        pair.append(
+            InlineKeyboardButton(
+                text=f"{mark}{hhmm} ({label})",
+                callback_data=PollAction(action="av_st", poll_id=poll_id, page=idx).pack(),
+            )
+        )
+        if len(pair) == 2:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
+    rows.append([
+        InlineKeyboardButton(text="⬅️ К опросу", callback_data=PollAction(action="view", poll_id=poll_id).pack())
+    ])
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def _show_avail_grid(target: Message | CallbackQuery, poll_id: int, draft: Dict[str, int]) -> None:
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or poll["status"] != "active" or _poll_type(poll) != "availability":
+        await show_poll_card(target, poll_id)
+        return
+
+    sc = normalize_scope(poll.get("avail_scope"))
+    tab = int(draft.get("tab", _default_avail_tab(sc)))
+    if sc == "weekend":
+        tab = 0
+    elif sc == "weekday":
+        tab = 1
+
+    tz_off = int(draft.get("tz", 3))
+    sat_mask = int(draft.get("sat", 0)) & ALL_SLOTS_MASK
+    sun_mask = int(draft.get("sun", 0)) & ALL_SLOTS_MASK
+    wd_mask = int(draft.get("wd", 0)) & ALL_SLOTS_MASK
+    total_selected = count_selected_slots(sat_mask, sun_mask, wd_mask, scope=sc)
+
+    lines = [
+        f"🕐 <b>{escape(poll['title'])}</b>",
+        f"Ваш пояс: <b>{format_utc_offset(tz_off)}</b> · сейчас <b>{format_local_hour_for_offset(tz_off)}</b>",
+        f"Дни: <b>{scope_label(sc)}</b> · выбрано слотов: <b>{total_selected}</b>",
+        "",
+    ]
+    if tab == 0:
+        lines.append(
+            "Нажмите на время, чтобы отметить <b>Сб и Вс сразу</b>, "
+            "или нажмите <b>Сб</b> / <b>Вс</b> по отдельности:"
+        )
+    else:
+        lines.append("Отметьте все 2-часовые окна по <b>вашему времени</b>, которые удобны в будни (Пн–Пт):")
+
+    rows: List[List[InlineKeyboardButton]] = []
+    if sc == "both":
+        rows.append([
+            InlineKeyboardButton(
+                text="• Выходные (Сб/Вс)" if tab == 0 else "Выходные (Сб/Вс)",
+                callback_data=PollAction(action="av_tab", poll_id=poll_id, page=0).pack(),
+            ),
+            InlineKeyboardButton(
+                text="• Будни (Пн–Пт)" if tab == 1 else "Будни (Пн–Пт)",
+                callback_data=PollAction(action="av_tab", poll_id=poll_id, page=1).pack(),
+            ),
+        ])
+
+    for idx in range(len(SLOT_HOURS)):
+        bit = 1 << idx
+        lbl = slot_label(idx)
+        if tab == 0:
+            sat_on = bool(sat_mask & bit)
+            sun_on = bool(sun_mask & bit)
+            if sat_on and sun_on:
+                both_icon = "✅"
+            elif sat_on or sun_on:
+                both_icon = "◐"
+            else:
+                both_icon = "⬜"
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"{both_icon} {lbl}",
+                    callback_data=PollAction(action="av_tg", poll_id=poll_id, option_id=idx, grade=0, page=tab).pack(),
+                ),
+                InlineKeyboardButton(
+                    text=f"{'✅' if sat_on else '⬜'} Сб",
+                    callback_data=PollAction(action="av_tg", poll_id=poll_id, option_id=idx, grade=1, page=tab).pack(),
+                ),
+                InlineKeyboardButton(
+                    text=f"{'✅' if sun_on else '⬜'} Вс",
+                    callback_data=PollAction(action="av_tg", poll_id=poll_id, option_id=idx, grade=2, page=tab).pack(),
+                ),
+            ])
+        else:
+            wd_on = bool(wd_mask & bit)
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"{'✅' if wd_on else '⬜'} {lbl} (Пн–Пт)",
+                    callback_data=PollAction(action="av_tg", poll_id=poll_id, option_id=idx, grade=3, page=tab).pack(),
+                ),
+            ])
+
+    rows.append([
+        InlineKeyboardButton(
+            text=f"🕐 Пояс ({format_local_hour_for_offset(tz_off)})",
+            callback_data=PollAction(action="av_tz", poll_id=poll_id).pack(),
+        ),
+        InlineKeyboardButton(
+            text="✨ Всё",
+            callback_data=PollAction(action="av_all", poll_id=poll_id, page=tab).pack(),
+        ),
+        InlineKeyboardButton(
+            text="🧹 Сброс",
+            callback_data=PollAction(action="av_clr", poll_id=poll_id, page=tab).pack(),
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text=f"✅ Сохранить ({total_selected})",
+            callback_data=PollAction(action="av_sub", poll_id=poll_id).pack(),
+        )
+    ])
+    rows.append([
+        InlineKeyboardButton(text="📊 Тепловая карта", callback_data=PollAction(action="res", poll_id=poll_id).pack()),
+        InlineKeyboardButton(text="⬅️ К опросу", callback_data=PollAction(action="view", poll_id=poll_id).pack()),
+    ])
+
+    await _safe_edit_or_send(target, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def _start_availability_vote(callback: CallbackQuery, poll: Dict, state: FSMContext) -> None:
+    poll_id = int(poll["id"])
+    user_id = callback.from_user.id
+    sc = normalize_scope(poll.get("avail_scope"))
+    existing = await db.get_avail_poll_response(poll_id, user_id)
+    saved_tz = await db.get_user_availability_tz(user_id)
+    tz_off = int(existing["utc_offset_hours"]) if existing else (int(saved_tz) if saved_tz is not None else None)
+    if tz_off is None:
+        draft = {
+            "tz": 3,
+            "sat": int(existing.get("sat_mask", 0)) if existing else 0,
+            "sun": int(existing.get("sun_mask", 0)) if existing else 0,
+            "wd": int(existing.get("wd_mask", 0)) if existing else 0,
+            "tab": _default_avail_tab(sc),
+        }
+        await _set_avail_draft(state, poll_id, draft)
+        await _show_avail_tz_picker(callback, poll_id, current_tz=None)
+        return
+
+    draft = {
+        "tz": tz_off,
+        "sat": int(existing.get("sat_mask", 0)) if existing else 0,
+        "sun": int(existing.get("sun_mask", 0)) if existing else 0,
+        "wd": int(existing.get("wd_mask", 0)) if existing else 0,
+        "tab": _default_avail_tab(sc),
+    }
+    await _set_avail_draft(state, poll_id, draft)
+    await _show_avail_grid(callback, poll_id, draft)
+
+
+async def _load_or_init_avail_draft(state: FSMContext, poll: Dict, user_id: int) -> Dict[str, int]:
+    poll_id = int(poll["id"])
+    draft = await _get_avail_draft(state, poll_id)
+    if draft is not None:
+        return draft
+    sc = normalize_scope(poll.get("avail_scope"))
+    existing = await db.get_avail_poll_response(poll_id, user_id)
+    saved_tz = await db.get_user_availability_tz(user_id)
+    tz_off = int(existing["utc_offset_hours"]) if existing else (int(saved_tz) if saved_tz is not None else 3)
+    draft = {
+        "tz": tz_off,
+        "sat": int(existing.get("sat_mask", 0)) if existing else 0,
+        "sun": int(existing.get("sun_mask", 0)) if existing else 0,
+        "wd": int(existing.get("wd_mask", 0)) if existing else 0,
+        "tab": _default_avail_tab(sc),
+    }
+    await _set_avail_draft(state, poll_id, draft)
+    return draft
+
+
+@router.callback_query(PollAction.filter(F.action == "av_tz"))
+async def cb_avail_pick_tz(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    await callback.answer()
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    await _show_avail_tz_picker(callback, callback_data.poll_id, current_tz=draft.get("tz"))
+
+
+@router.callback_query(PollAction.filter(F.action == "av_st"))
+async def cb_avail_set_tz(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    idx = int(callback_data.page)
+    if not (0 <= idx < len(COMMON_UTC_OFFSETS)):
+        await callback.answer("Некорректный часовой пояс", show_alert=True)
+        return
+    offset_hours, _label = COMMON_UTC_OFFSETS[idx]
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await callback.answer()
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    await db.save_user_availability_tz(callback.from_user.id, offset_hours)
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    draft["tz"] = offset_hours
+    await _set_avail_draft(state, callback_data.poll_id, draft)
+    await callback.answer(f"Пояс: {format_utc_offset(offset_hours)}")
+    await _show_avail_grid(callback, callback_data.poll_id, draft)
+
+
+@router.callback_query(PollAction.filter(F.action == "av_tab"))
+async def cb_avail_switch_tab(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    await callback.answer()
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    sc = normalize_scope(poll.get("avail_scope"))
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    if sc == "both":
+        draft["tab"] = 1 if callback_data.page == 1 else 0
+    else:
+        draft["tab"] = _default_avail_tab(sc)
+    await _set_avail_draft(state, callback_data.poll_id, draft)
+    await _show_avail_grid(callback, callback_data.poll_id, draft)
+
+
+@router.callback_query(PollAction.filter(F.action == "av_tg"))
+async def cb_avail_toggle_slot(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    slot_idx = int(callback_data.option_id)
+    target = int(callback_data.grade)
+    if not (0 <= slot_idx < len(SLOT_HOURS)):
+        await callback.answer()
+        return
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await callback.answer()
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    if target == 0:
+        draft["sat"], draft["sun"] = toggle_weekend_both(draft["sat"], draft["sun"], slot_idx)
+    elif target == 1:
+        draft["sat"] = toggle_slot_bit(draft["sat"], slot_idx)
+    elif target == 2:
+        draft["sun"] = toggle_slot_bit(draft["sun"], slot_idx)
+    elif target == 3:
+        draft["wd"] = toggle_slot_bit(draft["wd"], slot_idx)
+    sc = normalize_scope(poll.get("avail_scope"))
+    draft["tab"] = (1 if callback_data.page == 1 else 0) if sc == "both" else _default_avail_tab(sc)
+    await _set_avail_draft(state, callback_data.poll_id, draft)
+    await callback.answer()
+    await _show_avail_grid(callback, callback_data.poll_id, draft)
+
+
+@router.callback_query(PollAction.filter(F.action == "av_all"))
+async def cb_avail_toggle_all(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await callback.answer()
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    sc = normalize_scope(poll.get("avail_scope"))
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    tab = (1 if callback_data.page == 1 else 0) if sc == "both" else _default_avail_tab(sc)
+    draft["tab"] = tab
+    if tab == 0:
+        all_on = (draft["sat"] & ALL_SLOTS_MASK) == ALL_SLOTS_MASK and (draft["sun"] & ALL_SLOTS_MASK) == ALL_SLOTS_MASK
+        draft["sat"] = 0 if all_on else ALL_SLOTS_MASK
+        draft["sun"] = 0 if all_on else ALL_SLOTS_MASK
+    else:
+        all_on = (draft["wd"] & ALL_SLOTS_MASK) == ALL_SLOTS_MASK
+        draft["wd"] = 0 if all_on else ALL_SLOTS_MASK
+    await _set_avail_draft(state, callback_data.poll_id, draft)
+    await callback.answer("Снято" if all_on else "Отмечены все слоты")
+    await _show_avail_grid(callback, callback_data.poll_id, draft)
+
+
+@router.callback_query(PollAction.filter(F.action == "av_clr"))
+async def cb_avail_clear_tab(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active":
+        await callback.answer()
+        await show_poll_card(callback, callback_data.poll_id)
+        return
+    sc = normalize_scope(poll.get("avail_scope"))
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    tab = (1 if callback_data.page == 1 else 0) if sc == "both" else _default_avail_tab(sc)
+    draft["tab"] = tab
+    if tab == 0:
+        draft["sat"] = 0
+        draft["sun"] = 0
+    else:
+        draft["wd"] = 0
+    await _set_avail_draft(state, callback_data.poll_id, draft)
+    await callback.answer("Вкладка очищена")
+    await _show_avail_grid(callback, callback_data.poll_id, draft)
+
+
+@router.callback_query(PollAction.filter(F.action == "av_sub"))
+async def cb_avail_submit(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
+    poll_id = callback_data.poll_id
+    poll = await db.get_mj_poll(poll_id)
+    if not poll or poll["status"] != "active" or _poll_type(poll) != "availability":
+        await callback.answer("Опрос уже закрыт или недоступен.", show_alert=True)
+        await show_poll_card(callback, poll_id)
+        return
+    sc = normalize_scope(poll.get("avail_scope"))
+    draft = await _load_or_init_avail_draft(state, poll, callback.from_user.id)
+    total = count_selected_slots(draft["sat"], draft["sun"], draft["wd"], scope=sc)
+    if total == 0:
+        await callback.answer("Отметьте хотя бы один удобный слот времени.", show_alert=True)
+        return
+    await ensure_user_exists(callback.from_user.id, callback.from_user.username, callback.from_user.is_bot)
+    await db.save_user_availability_tz(callback.from_user.id, draft["tz"])
+    saved = await db.save_avail_poll_response(
+        poll_id=poll_id,
+        voter_telegram_id=callback.from_user.id,
+        utc_offset_hours=draft["tz"],
+        sat_mask=draft["sat"] if sc in ("weekend", "both") else 0,
+        sun_mask=draft["sun"] if sc in ("weekend", "both") else 0,
+        wd_mask=draft["wd"] if sc in ("weekday", "both") else 0,
+    )
+    if not saved:
+        await callback.answer("Не удалось сохранить — возможно, опрос закрыт.", show_alert=True)
+        await show_poll_card(callback, poll_id)
+        return
+    await _clear_avail_draft(state, poll_id)
+    await _refresh_group_card(callback.bot, poll_id)
+    await callback.answer("✅ Время сохранено!")
+    await _show_results(callback, poll_id)
+
+
 @router.callback_query(PollAction.filter(F.action == "vote"))
 async def cb_poll_vote_start(callback: CallbackQuery, callback_data: PollAction, state: FSMContext):
     await callback.answer()
@@ -610,7 +1052,11 @@ async def cb_poll_vote_start(callback: CallbackQuery, callback_data: PollAction,
     if not poll or poll["status"] != "active":
         await show_poll_card(callback, poll_id)
         return
-    if _poll_type(poll) == "schulze":
+    ptype = _poll_type(poll)
+    if ptype == "availability":
+        await _start_availability_vote(callback, poll, state)
+        return
+    if ptype == "schulze":
         # Начинаем чистый выбор при «Переголосовать» (если уже был голос) — чтобы удобно заново прокликать
         existing = await db.get_mj_user_ranking(poll_id, callback.from_user.id)
         order = [] if existing else (await _get_schulze_draft(state, poll_id) or [])
@@ -787,7 +1233,31 @@ async def cb_poll_voters(callback: CallbackQuery, callback_data: PollAction):
     options = await db.get_mj_poll_options(poll_id)
     opt_labels = {int(o["id"]): o["label"] for o in options}
     lines = [f"👥 <b>Голоса в открытом опросе</b>\n<b>{escape(poll['title'])}</b>", ""]
-    if _poll_type(poll) == "schulze":
+    ptype = _poll_type(poll)
+    if ptype == "availability":
+        def _fmt_mask(mask: int) -> str:
+            picks = [slot_label(i) for i in range(len(SLOT_HOURS)) if int(mask) & (1 << i)]
+            return ", ".join(picks) if picks else "—"
+
+        sc = normalize_scope(poll.get("avail_scope"))
+        rows_db = await db.get_avail_poll_open_responses(poll_id)
+        if not rows_db:
+            lines.append("<i>Пока никто не отметил время.</i>")
+        for r in rows_db:
+            uid = int(r["voter_telegram_id"])
+            name = f"@{escape(r['username'])}" if r.get("username") else f"ID {uid}"
+            tz_str = format_utc_offset(int(r.get("utc_offset_hours", 3)))
+            parts = []
+            if sc in ("weekend", "both"):
+                parts.append(f"Сб: {_fmt_mask(r.get('sat_mask', 0))}")
+                parts.append(f"Вс: {_fmt_mask(r.get('sun_mask', 0))}")
+            if sc in ("weekday", "both"):
+                parts.append(f"Пн–Пт: {_fmt_mask(r.get('wd_mask', 0))}")
+            lines.append(f"• {name} ({tz_str}) — {'; '.join(parts)}")
+            if len("\n".join(lines)) > 3600:
+                lines.append("… (список обрезан из-за лимита длины)")
+                break
+    elif ptype == "schulze":
         rows_db = await db.get_mj_open_schulze_ballots(poll_id)
         by_user: Dict[int, Dict] = {}
         for r in rows_db:
@@ -953,7 +1423,10 @@ async def _show_creation_preview(target: Message | CallbackQuery, state: FSMCont
     is_anon = bool(data.get("is_anonymous", True))
     user_is_admin = await is_admin(target.from_user.id)
 
-    ptype = "schulze" if data.get("poll_type") == "schulze" else "mj"
+    ptype = data.get("poll_type")
+    if ptype not in ("mj", "schulze", "availability"):
+        ptype = "mj"
+    sc = normalize_scope(data.get("avail_scope"))
     lines = [
         "📝 <b>Проверьте голосование перед созданием</b>",
         "",
@@ -962,26 +1435,44 @@ async def _show_creation_preview(target: Message | CallbackQuery, state: FSMCont
     if description:
         lines.append(f"<i>{escape(description)}</i>")
     lines.append(f"Режим: <b>{'🔒 анонимное' if is_anon else '👥 открытое'}</b> · Метод: <b>{_poll_type_label(ptype)}</b>")
-    lines.append("")
-    for idx, opt in enumerate(options, start=1):
-        lines.append(f"{idx}. {escape(opt)}")
+    if ptype == "availability":
+        lines.append(f"Дни: <b>{scope_label(sc)}</b> · 9 слотов по 2 часа (06:00–00:00 по времени участника)")
+        lines.append("<i>Участник сначала выбирает свой часовой пояс, затем отмечает удобные окна. Итог — тепловая карта по MSK.</i>")
+    else:
+        lines.append("")
+        for idx, opt in enumerate(options, start=1):
+            lines.append(f"{idx}. {escape(opt)}")
 
-    rows: List[List[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(text="✏️ Название", callback_data=PollAction(action="d_ed", page=1).pack()),
-            InlineKeyboardButton(text="✏️ Вопрос", callback_data=PollAction(action="d_ed", page=2).pack()),
-            InlineKeyboardButton(text="✏️ Варианты", callback_data=PollAction(action="d_ed", page=3).pack()),
-        ],
-        [InlineKeyboardButton(
-            text="🔄 Метод: Шульце (переключить на 1–5)" if ptype == "schulze" else "🔄 Метод: 1–5 (переключить на Шульце)",
-            callback_data=PollAction(action="d_type").pack(),
-        )],
+    if ptype == "availability":
+        rows: List[List[InlineKeyboardButton]] = [
+            [
+                InlineKeyboardButton(text="✏️ Название", callback_data=PollAction(action="d_ed", page=1).pack()),
+                InlineKeyboardButton(text="✏️ Вопрос", callback_data=PollAction(action="d_ed", page=2).pack()),
+            ],
+            [InlineKeyboardButton(
+                text=f"📅 Дни: {scope_label(sc)} (сменить)",
+                callback_data=PollAction(action="d_sc").pack(),
+            )],
+        ]
+    else:
+        rows = [
+            [
+                InlineKeyboardButton(text="✏️ Название", callback_data=PollAction(action="d_ed", page=1).pack()),
+                InlineKeyboardButton(text="✏️ Вопрос", callback_data=PollAction(action="d_ed", page=2).pack()),
+                InlineKeyboardButton(text="✏️ Варианты", callback_data=PollAction(action="d_ed", page=3).pack()),
+            ],
+            [InlineKeyboardButton(
+                text="🔄 Метод: Шульце (переключить на 1–5)" if ptype == "schulze" else "🔄 Метод: 1–5 (переключить на Шульце)",
+                callback_data=PollAction(action="d_type").pack(),
+            )],
+        ]
+    rows.extend([
         [InlineKeyboardButton(
             text="🔒 Анонимность: ВКЛ (сделать открытым)" if is_anon else "👥 Анонимность: ВЫКЛ (сделать анонимным)",
             callback_data=PollAction(action="anon").pack(),
         )],
         [InlineKeyboardButton(text="✅ Создать опрос", callback_data=PollAction(action="go").pack())],
-    ]
+    ])
     if user_is_admin:
         rows.append([
             InlineKeyboardButton(text="📢 Создать и сразу в основной чат", callback_data=PollAction(action="go_pub").pack())
@@ -1005,6 +1496,7 @@ async def cb_poll_new(callback: CallbackQuery, state: FSMContext):
         inline_keyboard=[
             [InlineKeyboardButton(text="🔢 Ранжирование (Метод Шульца)", callback_data=PollAction(action="type", page=2).pack())],
             [InlineKeyboardButton(text="📊 Оценки 1–5 (Majority Judgment)", callback_data=PollAction(action="type", page=1).pack())],
+            [InlineKeyboardButton(text="🕐 Удобное время (тепловая карта MSK)", callback_data=PollAction(action="type", page=3).pack())],
             [InlineKeyboardButton(text="❌ Отмена", callback_data=PollAction(action="cancel").pack())],
         ]
     )
@@ -1012,7 +1504,8 @@ async def cb_poll_new(callback: CallbackQuery, state: FSMContext):
         callback,
         "📝 <b>Новое голосование</b>\n\nВыберите метод подсчёта:\n"
         "• <b>Метод Шульца</b> — участники кликают варианты по порядку (1-й, 2-й, 3-й…); отлично для выбора одного/лучших проектов или лабораторий.\n"
-        "• <b>Majority Judgment</b> — каждый ставит оценку 1–5, побеждает лучшая медиана.",
+        "• <b>Majority Judgment</b> — каждый ставит оценку 1–5, побеждает лучшая медиана.\n"
+        "• <b>Удобное время</b> — участники указывают свой часовой пояс и отмечают 2-часовые слоты (06:00–00:00); бот строит тепловую карту и топ-3 окна по MSK.",
         kb,
     )
 
@@ -1022,24 +1515,44 @@ async def cb_poll_pick_type(callback: CallbackQuery, callback_data: PollAction, 
     if not await is_admin(callback.from_user.id):
         await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
         return
-    ptype = "schulze" if callback_data.page == 2 else "mj"
+    if callback_data.page == 3:
+        ptype = "availability"
+        total_steps = 2
+    elif callback_data.page == 2:
+        ptype = "schulze"
+        total_steps = 3
+    else:
+        ptype = "mj"
+        total_steps = 3
     await callback.answer()
     await state.clear()
     await state.set_state(PollCreationStates.waiting_for_title)
-    await state.update_data(is_anonymous=True, poll_type=ptype)
+    await state.update_data(is_anonymous=True, poll_type=ptype, avail_scope="weekend")
     await _safe_edit_or_send(
         callback,
-        f"📝 <b>Новое голосование ({_poll_type_label(ptype)})</b>\n\nШаг 1 из 3 — напишите <b>название</b> голосования:",
+        f"📝 <b>Новое голосование ({_poll_type_label(ptype)})</b>\n\nШаг 1 из {total_steps} — напишите <b>название</b> голосования:",
         _cancel_kb(),
     )
 
 
 @router.callback_query(PollAction.filter(F.action == "d_type"), PollCreationStates.waiting_for_settings)
 async def cb_poll_draft_toggle_type(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
     data = await state.get_data()
+    if data.get("poll_type") == "availability":
+        await callback.answer("Для опроса времени смена метода недоступна.")
+        return
+    await callback.answer()
     cur = "schulze" if data.get("poll_type") == "schulze" else "mj"
     await state.update_data(poll_type="mj" if cur == "schulze" else "schulze")
+    await _show_creation_preview(callback, state)
+
+
+@router.callback_query(PollAction.filter(F.action == "d_sc"), PollCreationStates.waiting_for_settings)
+async def cb_poll_draft_cycle_scope(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    new_sc = next_scope(data.get("avail_scope"))
+    await state.update_data(avail_scope=new_sc)
+    await callback.answer(f"Дни: {scope_label(new_sc)}")
     await _show_creation_preview(callback, state)
 
 
@@ -1073,8 +1586,10 @@ async def msg_poll_title(message: Message, state: FSMContext):
             [InlineKeyboardButton(text="❌ Отмена", callback_data=PollAction(action="cancel").pack())],
         ]
     )
+    _tdata = await state.get_data()
+    _total_steps = 2 if _tdata.get("poll_type") == "availability" else 3
     await message.answer(
-        "Шаг 2 из 3 — задайте <b>вопрос</b>, на который отвечают пункты, или опишите <b>суть выбора / проблемы</b> (можно пропустить):",
+        f"Шаг 2 из {_total_steps} — задайте <b>вопрос</b> или краткое описание (можно пропустить):",
         reply_markup=kb,
         parse_mode="HTML",
     )
@@ -1084,6 +1599,12 @@ async def msg_poll_title(message: Message, state: FSMContext):
 async def cb_poll_skip_desc(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.update_data(description=None)
+    data = await state.get_data()
+    if data.get("poll_type") == "availability":
+        await state.update_data(options=[])
+        await state.set_state(PollCreationStates.waiting_for_settings)
+        await _show_creation_preview(callback, state)
+        return
     await state.set_state(PollCreationStates.waiting_for_options)
     await _safe_edit_or_send(
         callback,
@@ -1103,6 +1624,12 @@ async def msg_poll_description(message: Message, state: FSMContext):
     if len(desc) > MAX_DESC_LEN:
         desc = desc[:MAX_DESC_LEN].rstrip()
     await state.update_data(description=desc or None)
+    data = await state.get_data()
+    if data.get("poll_type") == "availability":
+        await state.update_data(options=[])
+        await state.set_state(PollCreationStates.waiting_for_settings)
+        await _show_creation_preview(message, state)
+        return
     await state.set_state(PollCreationStates.waiting_for_options)
     await message.answer(
         "Шаг 3 из 3 — отправьте <b>варианты одним сообщением, по одному в строке</b> (от 2 до 20):\n\n"
@@ -1153,8 +1680,11 @@ async def _finalize_create_poll(callback: CallbackQuery, state: FSMContext, publ
         return
     data = await state.get_data()
     title = data.get("title")
-    options = data.get("options") or []
-    if not title or len(options) < MIN_OPTIONS:
+    ptype = data.get("poll_type")
+    if ptype not in ("mj", "schulze", "availability"):
+        ptype = "mj"
+    options = [] if ptype == "availability" else (data.get("options") or [])
+    if not title or (ptype != "availability" and len(options) < MIN_OPTIONS):
         await callback.answer("Сессия создания устарела, начните заново.", show_alert=True)
         await state.clear()
         await show_polls_menu(callback, page=0)
@@ -1168,7 +1698,8 @@ async def _finalize_create_poll(callback: CallbackQuery, state: FSMContext, publ
         options=options,
         description=data.get("description"),
         is_anonymous=bool(data.get("is_anonymous", True)),
-        poll_type="schulze" if data.get("poll_type") == "schulze" else "mj",
+        poll_type=ptype,
+        avail_scope=normalize_scope(data.get("avail_scope")),
     )
     await state.clear()
 
@@ -1223,6 +1754,7 @@ async def _show_poll_edit_menu(target: Message | CallbackQuery, poll_id: int) ->
     ptype = _poll_type(poll)
     q_text = escape(poll["description"]) if poll.get("description") else "<i>не задан</i>"
 
+    sc = normalize_scope(poll.get("avail_scope"))
     lines = [
         "✏️ <b>Редактирование опроса</b>",
         "",
@@ -1230,13 +1762,19 @@ async def _show_poll_edit_menu(target: Message | CallbackQuery, poll_id: int) ->
         f"<b>Вопрос:</b> {q_text}",
         f"<b>Метод:</b> {_poll_type_label(ptype)}",
         f"<b>Режим:</b> {'🔒 анонимное' if is_anon else '👥 открытое'}",
-        f"<b>Варианты ({len(options)}):</b>",
     ]
-    for idx, opt in enumerate(options, start=1):
-        lines.append(f"{idx}. {escape(opt['label'])}")
-    if voters_count > 0:
-        lines.append("")
-        lines.append(f"<i>Уже проголосовало: {voters_count} чел. Список вариантов заблокирован, чтобы не потерять голоса.</i>")
+    if ptype == "availability":
+        lines.append(f"<b>Дни:</b> {scope_label(sc)} (слоты 06:00–00:00 по времени участника)")
+        if voters_count > 0:
+            lines.append("")
+            lines.append(f"<i>Уже ответило: {voters_count} чел. Переключение набора дней заблокировано, чтобы не исказить результаты.</i>")
+    else:
+        lines.append(f"<b>Варианты ({len(options)}):</b>")
+        for idx, opt in enumerate(options, start=1):
+            lines.append(f"{idx}. {escape(opt['label'])}")
+        if voters_count > 0:
+            lines.append("")
+            lines.append(f"<i>Уже проголосовало: {voters_count} чел. Список вариантов заблокирован, чтобы не потерять голоса.</i>")
 
     rows: List[List[InlineKeyboardButton]] = [
         [
@@ -1245,15 +1783,23 @@ async def _show_poll_edit_menu(target: Message | CallbackQuery, poll_id: int) ->
         ],
     ]
     if voters_count == 0:
-        rows.append([
-            InlineKeyboardButton(text="✏️ Изменить варианты", callback_data=PollAction(action="ed_f", poll_id=poll_id, page=3).pack())
-        ])
-        rows.append([
-            InlineKeyboardButton(
-                text="🔄 Метод: Шульце → 1–5" if ptype == "schulze" else "🔄 Метод: 1–5 → Шульце",
-                callback_data=PollAction(action="ed_t", poll_id=poll_id).pack(),
-            )
-        ])
+        if ptype == "availability":
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"📅 Дни: {scope_label(sc)} (сменить)",
+                    callback_data=PollAction(action="ed_sc", poll_id=poll_id).pack(),
+                )
+            ])
+        else:
+            rows.append([
+                InlineKeyboardButton(text="✏️ Изменить варианты", callback_data=PollAction(action="ed_f", poll_id=poll_id, page=3).pack())
+            ])
+            rows.append([
+                InlineKeyboardButton(
+                    text="🔄 Метод: Шульце → 1–5" if ptype == "schulze" else "🔄 Метод: 1–5 → Шульце",
+                    callback_data=PollAction(action="ed_t", poll_id=poll_id).pack(),
+                )
+            ])
     if poll.get("description"):
         rows.append([
             InlineKeyboardButton(text="🗑 Убрать вопрос", callback_data=PollAction(action="ed_clr", poll_id=poll_id).pack())
@@ -1301,12 +1847,33 @@ async def cb_poll_edit_toggle_type(callback: CallbackQuery, callback_data: PollA
     if not poll or poll["status"] != "active" or poll.get("group_message_id"):
         await callback.answer("Нельзя изменить этот опрос.", show_alert=True)
         return
+    if _poll_type(poll) == "availability":
+        await callback.answer("Для опроса времени смена метода недоступна.", show_alert=True)
+        return
     if await db.get_mj_voters_count(callback_data.poll_id) > 0:
         await callback.answer("Уже есть голоса — метод менять нельзя.", show_alert=True)
         return
     new_type = "mj" if _poll_type(poll) == "schulze" else "schulze"
     await db.update_mj_poll_meta(callback_data.poll_id, poll_type=new_type)
     await callback.answer(f"Метод: {_poll_type_label(new_type)}")
+    await _show_poll_edit_menu(callback, callback_data.poll_id)
+
+
+@router.callback_query(PollAction.filter(F.action == "ed_sc"))
+async def cb_poll_edit_cycle_scope(callback: CallbackQuery, callback_data: PollAction):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer(ADMIN_ONLY_MSG, show_alert=True)
+        return
+    poll = await db.get_mj_poll(callback_data.poll_id)
+    if not poll or poll["status"] != "active" or poll.get("group_message_id") or _poll_type(poll) != "availability":
+        await callback.answer("Нельзя изменить этот опрос.", show_alert=True)
+        return
+    if await db.get_mj_voters_count(callback_data.poll_id) > 0:
+        await callback.answer("Уже есть ответы — набор дней менять нельзя.", show_alert=True)
+        return
+    new_sc = next_scope(poll.get("avail_scope"))
+    await db.update_mj_poll_meta(callback_data.poll_id, avail_scope=new_sc)
+    await callback.answer(f"Дни: {scope_label(new_sc)}")
     await _show_poll_edit_menu(callback, callback_data.poll_id)
 
 
@@ -1347,6 +1914,9 @@ async def cb_poll_edit_field_start(callback: CallbackQuery, callback_data: PollA
         return
 
     if field == "options":
+        if _poll_type(poll) == "availability":
+            await callback.answer("В опросе времени слоты фиксированы (06:00–00:00).", show_alert=True)
+            return
         voters = await db.get_mj_voters_count(poll_id)
         if voters > 0:
             await callback.answer("Уже есть голоса — список вариантов менять нельзя.", show_alert=True)
@@ -1381,6 +1951,9 @@ async def cb_poll_draft_edit_start(callback: CallbackQuery, callback_data: PollA
         await callback.answer()
         return
     data = await state.get_data()
+    if field == "options" and data.get("poll_type") == "availability":
+        await callback.answer("В опросе времени слоты фиксированы (06:00–00:00).", show_alert=True)
+        return
     if field == "title":
         prompt = f"Введите новое <b>название</b> голосования:\n\nТекущее: <code>{escape(data.get('title', ''))}</code>"
     elif field == "description":

@@ -173,6 +173,27 @@ class ConnectionManager(BaseRepository):
                     )
                 """)
                 await cur.execute("CREATE INDEX IF NOT EXISTS idx_mj_poll_rankings_poll_voter ON mj_poll_rankings (poll_id, voter_telegram_id)")
+                await cur.execute("ALTER TABLE mj_polls ADD COLUMN IF NOT EXISTS avail_scope VARCHAR(16) NOT NULL DEFAULT 'weekend'")
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS user_availability_tz (
+                        user_telegram_id BIGINT PRIMARY KEY,
+                        utc_offset_hours SMALLINT NOT NULL CHECK (utc_offset_hours BETWEEN -12 AND 14),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                """)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS avail_poll_responses (
+                        poll_id INTEGER NOT NULL REFERENCES mj_polls(id) ON DELETE CASCADE,
+                        voter_telegram_id BIGINT NOT NULL,
+                        utc_offset_hours SMALLINT NOT NULL CHECK (utc_offset_hours BETWEEN -12 AND 14),
+                        sat_mask INTEGER NOT NULL DEFAULT 0,
+                        sun_mask INTEGER NOT NULL DEFAULT 0,
+                        wd_mask INTEGER NOT NULL DEFAULT 0,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (poll_id, voter_telegram_id)
+                    )
+                """)
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_avail_poll_responses_poll ON avail_poll_responses (poll_id)")
 
                 await cur.execute("""
                     CREATE TABLE IF NOT EXISTS scheduled_broadcasts (

@@ -28,11 +28,18 @@ from app.keyboards import (
     get_offer_desc_skip_keyboard,
     get_offer_quantity_skip_keyboard,
     get_offer_duration_skip_keyboard,
+    get_offer_delivery_link_skip_keyboard,
     get_main_menu_keyboard,
     get_deal_confirm_button_keyboard,
     get_sold_offer_group_keyboard,
 )
 from app.utils import ensure_user_exists, get_user_balance, format_amount, add_message_ids_to_state, check_is_group_member, is_admin
+from app.services.offer_delivery import (
+    build_delivery_button_url,
+    format_delivery_block_html,
+    format_preview_delivery_note,
+    normalize_delivery_link,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -500,18 +507,33 @@ async def process_offer_quantity(message: Message, state: FSMContext, bot: Bot):
 
 
 # --- Ввод срока действия (или пропуск) ---
+async def _ask_offer_next_after_duration(target_msg: Message, state: FSMContext, *extra_msg_ids: int):
+    """Для предложений спрашивает необязательную скрытую ссылку доступа; для запросов — сразу фото."""
+    data = await state.get_data()
+    if data.get("offer_type", "offer") == "request":
+        await state.update_data(delivery_link=None)
+        prompt = await target_msg.answer(
+            LEXICON_RU["msg_offer_prompt_photo"],
+            parse_mode="HTML",
+            reply_markup=get_offer_photo_skip_keyboard()
+        )
+        await save_message_ids(state, *extra_msg_ids, prompt.message_id)
+        await state.set_state(OfferCreationStates.waiting_for_photo)
+        return
+    prompt = await target_msg.answer(
+        LEXICON_RU["msg_offer_prompt_delivery_link"],
+        parse_mode="HTML",
+        reply_markup=get_offer_delivery_link_skip_keyboard(),
+        disable_web_page_preview=True,
+    )
+    await save_message_ids(state, *extra_msg_ids, prompt.message_id)
+    await state.set_state(OfferCreationStates.waiting_for_delivery_link)
+
+
 @router.callback_query(GeneralAction.filter(F.action == "skip_duration"), OfferCreationStates.waiting_for_duration)
 async def process_offer_duration_skip(callback: CallbackQuery, state: FSMContext, bot: Bot):
     await state.update_data(duration_days=14)
-    
-    # Запрашиваем фото
-    prompt = await callback.message.answer(
-        LEXICON_RU["msg_offer_prompt_photo"],
-        parse_mode="HTML",
-        reply_markup=get_offer_photo_skip_keyboard()
-    )
-    await save_message_ids(state, callback.message.message_id, prompt.message_id)
-    await state.set_state(OfferCreationStates.waiting_for_photo)
+    await _ask_offer_next_after_duration(callback.message, state, callback.message.message_id)
     await callback.answer()
 
 
@@ -530,10 +552,45 @@ async def process_offer_duration(message: Message, state: FSMContext, bot: Bot):
         )
         await save_message_ids(state, message.message_id, prompt.message_id)
         return
-        
+
     await state.update_data(duration_days=duration_days)
-    
-    # Запрашиваем фото
+    await _ask_offer_next_after_duration(message, state, message.message_id)
+
+
+# --- Ввод скрытой ссылки / доступа (или пропуск) ---
+@router.callback_query(GeneralAction.filter(F.action == "skip_delivery_link"), OfferCreationStates.waiting_for_delivery_link)
+async def process_offer_delivery_link_skip(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    await state.update_data(delivery_link=None)
+    prompt = await callback.message.answer(
+        LEXICON_RU["msg_offer_prompt_photo"],
+        parse_mode="HTML",
+        reply_markup=get_offer_photo_skip_keyboard()
+    )
+    await save_message_ids(state, callback.message.message_id, prompt.message_id)
+    await state.set_state(OfferCreationStates.waiting_for_photo)
+    await callback.answer()
+
+
+@router.message(OfferCreationStates.waiting_for_delivery_link)
+async def process_offer_delivery_link(message: Message, state: FSMContext, bot: Bot):
+    try:
+        delivery_link = normalize_delivery_link(message.text)
+    except ValueError as e:
+        err_key = (
+            "err_offer_delivery_link_too_long"
+            if str(e) == "delivery_link_too_long"
+            else "msg_offer_prompt_delivery_link"
+        )
+        prompt = await message.answer(
+            LEXICON_RU[err_key],
+            parse_mode="HTML",
+            reply_markup=get_offer_delivery_link_skip_keyboard(),
+            disable_web_page_preview=True,
+        )
+        await save_message_ids(state, message.message_id, prompt.message_id)
+        return
+
+    await state.update_data(delivery_link=delivery_link)
     prompt = await message.answer(
         LEXICON_RU["msg_offer_prompt_photo"],
         parse_mode="HTML",
@@ -573,7 +630,12 @@ async def show_offer_preview(chat_id: int, state: FSMContext, bot: Bot):
         expires_str=expires_str,
     )
     
-    preview_text = LEXICON_RU["msg_offer_preview_header"] + card_text + LEXICON_RU["msg_offer_preview_confirm"]
+    private_delivery_note = (
+        format_preview_delivery_note(data.get("delivery_link"))
+        if offer_type != "request"
+        else ""
+    )
+    preview_text = LEXICON_RU["msg_offer_preview_header"] + card_text + private_delivery_note + LEXICON_RU["msg_offer_preview_confirm"]
     
     keyboard = get_offer_confirm_keyboard(offer_id=0) # 0 означает, что объявление еще не создано в БД
     
@@ -660,6 +722,7 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
     quantity = data.get('quantity', 1)
     duration_days = data.get('duration_days', 14)
     offer_type = data.get('offer_type', 'offer')
+    delivery_link = data.get('delivery_link') if offer_type != 'request' else None
 
     user_id = callback.from_user.id
     user = await db.get_user(telegram_id=user_id)
@@ -677,7 +740,8 @@ async def process_offer_publish(callback: CallbackQuery, callback_data: OfferAct
             photo_id=photo_id,
             quantity=quantity,
             duration_days=duration_days,
-            offer_type=offer_type
+            offer_type=offer_type,
+            delivery_link=delivery_link
         )
     except Exception as e:
         logger.error(f"Error creating offer: {e}")
@@ -893,55 +957,115 @@ async def process_offer_buy(callback: CallbackQuery, callback_data: OfferAction,
             except Exception as e:
                 logger.error(f"Error editing message to sold: {e}")
             
-        # 3. Отправляем уведомления продавцу и покупателю
-        # Продавцу
-        seller_notified = True
+        # 3. Отправляем уведомления покупателю (с авто-ссылкой, если есть) и продавцу
+        raw_delivery_link = (offer.get('delivery_link') or '').strip()
+        delivery_url = build_delivery_button_url(raw_delivery_link)
+
+        # Сначала отправляем покупателю, чтобы предупредить продавца, если бот заблокирован
+        buyer_notified = True
         try:
-            await bot.send_message(
-                chat_id=seller['telegram_id'],
-                text=LEXICON_RU["msg_offer_purchase_success_seller"].format(
+            if raw_delivery_link:
+                buyer_msg = (
+                    f"✅ Вы успешно приобрели <b>«{html.escape(offer['title'])}»</b> за <b>{price_str} {CURRENCY_SYMBOL}</b>!\n"
+                    f"👤 Продавец: @{seller_username}\n\n"
+                    f"🔗 <b>Ваш доступ / ссылка:</b>\n"
+                    f"{format_delivery_block_html(raw_delivery_link)}\n\n"
+                    f"<i>Ссылка также сохранена в разделе «Мои покупки» (/menu), чтобы не потерялась.</i>"
+                )
+            else:
+                buyer_msg = LEXICON_RU["msg_offer_purchase_success_buyer"].format(
                     title=html.escape(offer['title']),
-                    buyer_username=buyer_username,
+                    seller_username=seller_username,
                     price=price_str,
                     currency_symbol=CURRENCY_SYMBOL
-                ),
-                parse_mode="HTML"
-            )
-        except Exception as e:
-            logger.warning(f"Could not notify seller {seller['telegram_id']}: {e}")
-            seller_notified = False
-            
-        # Покупателю
-        try:
-            buyer_msg = LEXICON_RU["msg_offer_purchase_success_buyer"].format(
-                title=html.escape(offer['title']),
-                seller_username=seller_username,
-                price=price_str,
-                currency_symbol=CURRENCY_SYMBOL
-            )
-            if not seller_notified:
-                buyer_msg += LEXICON_RU["warning_seller_not_notified"].format(seller_username=seller_username)
-                
+                )
+
             buyer_kb = (
-                get_deal_confirm_button_keyboard(res['transaction_id'])
-                if res.get('transaction_id')
+                get_deal_confirm_button_keyboard(res['transaction_id'], delivery_url=delivery_url)
+                if (res.get('transaction_id') or delivery_url)
                 else None
             )
             await bot.send_message(
                 chat_id=buyer['telegram_id'],
                 text=buyer_msg,
                 reply_markup=buyer_kb,
-                parse_mode="HTML"
+                parse_mode="HTML",
+                disable_web_page_preview=bool(raw_delivery_link),
             )
         except Exception as e:
             logger.warning(f"Could not notify buyer {buyer['telegram_id']}: {e}")
-            
+            buyer_notified = False
+
+        # Продавцу
+        seller_notified = True
+        try:
+            seller_msg = LEXICON_RU["msg_offer_purchase_success_seller"].format(
+                title=html.escape(offer['title']),
+                buyer_username=buyer_username,
+                price=price_str,
+                currency_symbol=CURRENCY_SYMBOL
+            )
+            if raw_delivery_link:
+                if buyer_notified:
+                    seller_msg += "\n\n🔗 <i>Скрытая ссылка автоматически отправлена покупателю в ЛС.</i>"
+                else:
+                    seller_msg += (
+                        "\n\n⚠️ <b>Не удалось автоматически отправить ссылку покупателю в ЛС</b> "
+                        "(возможно, он заблокировал бота). Передайте доступ вручную."
+                    )
+            await bot.send_message(
+                chat_id=seller['telegram_id'],
+                text=seller_msg,
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.warning(f"Could not notify seller {seller['telegram_id']}: {e}")
+            seller_notified = False
+
+        if not seller_notified and buyer_notified:
+            try:
+                await bot.send_message(
+                    chat_id=buyer['telegram_id'],
+                    text=LEXICON_RU["warning_seller_not_notified"].format(seller_username=seller_username).strip(),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
     except ValueError as e:
         err_msg = str(e)
         if err_msg == "cannot_buy_own_offer":
             await callback.answer(LEXICON_RU["err_offer_own_purchase"], show_alert=True)
         elif err_msg == "insufficient_funds":
             await callback.answer(LEXICON_RU["err_offer_insufficient_funds"], show_alert=True)
+        elif err_msg == "already_purchased_offer":
+            existing_offer = await db.get_offer(offer_id)
+            raw_link = (existing_offer.get("delivery_link") or "").strip() if existing_offer else ""
+            if raw_link:
+                existing_tx_id = await db.get_buyer_offer_purchase_tx_id(offer_id, buyer_telegram_id)
+                url = build_delivery_button_url(raw_link)
+                try:
+                    await bot.send_message(
+                        chat_id=buyer_telegram_id,
+                        text=(
+                            f"ℹ️ Вы уже оплатили <b>«{html.escape(existing_offer['title'])}»</b> — повторно отправляем ваш доступ:\n\n"
+                            f"🔗 {format_delivery_block_html(raw_link)}"
+                        ),
+                        reply_markup=get_deal_confirm_button_keyboard(existing_tx_id, delivery_url=url),
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                    )
+                    await callback.answer(
+                        "ℹ️ Вы уже купили это объявление — ссылку повторно отправили вам в личку!",
+                        show_alert=True,
+                    )
+                except Exception:
+                    await callback.answer(
+                        "ℹ️ Вы уже купили это объявление. Откройте /menu → «Мои покупки», чтобы забрать ссылку.",
+                        show_alert=True,
+                    )
+            else:
+                await callback.answer("ℹ️ Вы уже купили это объявление.", show_alert=True)
         elif err_msg == "offer_already_sold":
             await callback.answer(LEXICON_RU["err_offer_already_sold"], show_alert=True)
         elif err_msg == "offer_already_cancelled":
@@ -1027,14 +1151,18 @@ _OFFER_FIELD_LABELS = {
     "price": "💰 Цена (в орфах)",
     "quantity": "📦 Количество",
     "duration_days": "⏳ Срок актуальности (дней)",
+    "delivery_link": "🔗 Скрытая ссылка после покупки",
     "photo": "📷 Фото",
 }
 
 
 @router.callback_query(OfferAction.filter(F.action == "edit_draft"), OfferCreationStates.waiting_for_confirmation)
 async def process_offer_edit_draft_menu(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
     try:
-        await callback.message.edit_reply_markup(reply_markup=get_offer_draft_edit_keyboard())
+        await callback.message.edit_reply_markup(
+            reply_markup=get_offer_draft_edit_keyboard(data.get("offer_type", "offer"))
+        )
     except TelegramBadRequest:
         pass
     await callback.answer("Выберите, какое поле поправить")
@@ -1099,6 +1227,17 @@ async def process_offer_draft_edit_field(callback: CallbackQuery, state: FSMCont
     elif field == "duration_days":
         cur_val = data.get("duration_days", 14)
         prompt_text = f"✏️ <b>Изменение срока актуальности</b>\n\nТекущий: <code>{cur_val}</code> дн.\nОтправьте новое число дней:"
+    elif field == "delivery_link":
+        cur_link = (data.get("delivery_link") or "").strip()
+        if cur_link:
+            prompt_text = (
+                "🔗 <b>Изменение скрытой ссылки / доступа</b>\n\n"
+                f"Текущее значение:\n{format_delivery_block_html(cur_link)}\n\n"
+                "Отправьте новую ссылку/текст (в группе не появится):"
+            )
+            rows.append([InlineKeyboardButton(text="🗑 Убрать ссылку", callback_data="offer_draft_clear:delivery_link")])
+        else:
+            prompt_text = LEXICON_RU["msg_offer_prompt_delivery_link"]
     else:  # photo
         prompt_text = "📷 <b>Изменение фото</b>\n\nОтправьте новое фото товара или нажмите кнопку ниже, чтобы убрать картинку:"
         if data.get("photo_id"):
@@ -1109,6 +1248,7 @@ async def process_offer_draft_edit_field(callback: CallbackQuery, state: FSMCont
         prompt_text,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML",
+        disable_web_page_preview=(field == "delivery_link"),
     )
     await save_message_ids(state, *extra_sent_ids, prompt.message_id)
     await callback.answer()
@@ -1122,7 +1262,7 @@ async def process_offer_draft_edit_back(callback: CallbackQuery, state: FSMConte
 
 
 @router.callback_query(
-    F.data.in_({"offer_draft_clear:description", "offer_draft_clear:photo"}),
+    F.data.in_({"offer_draft_clear:description", "offer_draft_clear:photo", "offer_draft_clear:delivery_link"}),
     OfferCreationStates.waiting_for_edit_field_value,
 )
 async def process_offer_draft_clear_field(callback: CallbackQuery, state: FSMContext, bot: Bot):
@@ -1131,6 +1271,8 @@ async def process_offer_draft_clear_field(callback: CallbackQuery, state: FSMCon
         await state.update_data(description=None)
     elif field == "photo":
         await state.update_data(photo_id=None)
+    elif field == "delivery_link":
+        await state.update_data(delivery_link=None)
     await show_offer_preview(callback.message.chat.id, state, bot)
     await callback.answer("✅ Обновлено")
 
@@ -1204,6 +1346,14 @@ async def process_offer_draft_edit_value(message: Message, state: FSMContext, bo
             await save_message_ids(state, message.message_id, prompt.message_id)
             return
         await state.update_data(duration_days=duration_days)
+    elif field == "delivery_link":
+        try:
+            delivery_link = normalize_delivery_link(raw)
+        except ValueError:
+            prompt = await message.answer(LEXICON_RU["err_offer_delivery_link_too_long"], reply_markup=back_kb)
+            await save_message_ids(state, message.message_id, prompt.message_id)
+            return
+        await state.update_data(delivery_link=delivery_link)
 
     await save_message_ids(state, message.message_id)
     await show_offer_preview(message.chat.id, state, bot)
@@ -1231,10 +1381,17 @@ def _format_live_offer_card(offer: dict) -> str:
 
 def _format_live_offer_edit_summary(offer: dict) -> str:
     card = _format_live_offer_card(offer)
+    offer_type = offer.get("offer_type") or "offer"
+    private_note = format_preview_delivery_note(offer.get("delivery_link")) if offer_type != "request" else ""
+    hint = (
+        "<i>Выберите параметр ниже — изменения сразу обновятся в посте в группе (скрытая ссылка видна только вам и покупателям):</i>"
+        if offer_type != "request"
+        else "<i>Выберите параметр ниже — изменения сразу обновятся в опубликованном посте в группе:</i>"
+    )
     return (
         f"✏️ <b>Редактирование объявления #{offer['id']}</b>\n\n"
-        f"{card}\n"
-        f"<i>Выберите параметр ниже — изменения сразу обновятся в опубликованном посте в группе:</i>"
+        f"{card}{private_note}\n\n"
+        f"{hint}"
     )
 
 
@@ -1324,7 +1481,7 @@ async def process_offer_edit_in_group(callback: CallbackQuery, callback_data: Of
         await bot.send_message(
             chat_id=user_id,
             text=_format_live_offer_edit_summary(offer),
-            reply_markup=get_offer_live_edit_keyboard(offer_id),
+            reply_markup=get_offer_live_edit_keyboard(offer_id, offer.get("offer_type") or "offer"),
             parse_mode="HTML",
         )
         await callback.answer("✏️ Меню редактирования отправлено вам в личные сообщения с ботом!", show_alert=True)
@@ -1371,13 +1528,13 @@ async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMCont
         await state.clear()
         await callback.message.edit_text(
             _format_live_offer_edit_summary(offer),
-            reply_markup=get_offer_live_edit_keyboard(offer_id),
+            reply_markup=get_offer_live_edit_keyboard(offer_id, offer.get("offer_type") or "offer"),
             parse_mode="HTML",
         )
         await callback.answer()
         return
 
-    if field not in ("title", "description", "price", "quantity", "duration_days"):
+    if field not in ("title", "description", "price", "quantity", "duration_days", "delivery_link"):
         await callback.answer("Неизвестное поле.")
         return
 
@@ -1420,6 +1577,21 @@ async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMCont
         prompt_text = f"✏️ <b>Изменение цены</b> (объявление #{offer_id})\n\nТекущая цена: <b>{cur_price_fmt}</b> {CURRENCY_SYMBOL}\nОтправьте новую цену в орфах:"
     elif field == "quantity":
         prompt_text = f"✏️ <b>Изменение количества</b> (объявление #{offer_id})\n\nТекущее: <b>{offer.get('quantity', 1)}</b> шт.\nОтправьте новое количество:"
+    elif field == "delivery_link":
+        cur_link = (offer.get("delivery_link") or "").strip()
+        if cur_link:
+            prompt_text = (
+                f"🔗 <b>Скрытая ссылка / доступ</b> (объявление #{offer_id})\n\n"
+                f"Текущее значение:\n{format_delivery_block_html(cur_link)}\n\n"
+                "Отправьте новую ссылку или текст доступа (в группе она не появится):"
+            )
+            rows.append([InlineKeyboardButton(text="🗑 Убрать ссылку", callback_data=f"offer_live_clear:{offer_id}:delivery_link")])
+        else:
+            prompt_text = (
+                f"🔗 <b>Добавление скрытой ссылки</b> (объявление #{offer_id})\n\n"
+                "Отправьте ссылку на эфир, запись, гайд или чат (можно с кодом доступа). "
+                "Бот автоматически пришлёт её новым покупателям сразу после оплаты:"
+            )
     else:
         prompt_text = f"✏️ <b>Изменение срока актуальности</b> (объявление #{offer_id})\n\nОтправьте новое количество дней с сегодняшнего дня (например, 14):"
 
@@ -1429,12 +1601,14 @@ async def process_offer_live_edit_action(callback: CallbackQuery, state: FSMCont
             prompt_text,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             parse_mode="HTML",
+            disable_web_page_preview=(field == "delivery_link"),
         )
     else:
         await callback.message.edit_text(
             prompt_text,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             parse_mode="HTML",
+            disable_web_page_preview=(field == "delivery_link"),
         )
     await callback.answer()
 
@@ -1459,10 +1633,20 @@ async def process_offer_live_clear(callback: CallbackQuery, state: FSMContext, b
             await state.clear()
             await callback.message.edit_text(
                 _format_live_offer_edit_summary(updated),
-                reply_markup=get_offer_live_edit_keyboard(offer_id),
+                reply_markup=get_offer_live_edit_keyboard(offer_id, updated.get("offer_type") or "offer"),
                 parse_mode="HTML",
             )
             await callback.answer("✅ Описание убрано и пост в группе обновлён!")
+    elif field == "delivery_link":
+        updated = await db.update_offer_fields(offer_id, delivery_link=None)
+        if updated:
+            await state.clear()
+            await callback.message.edit_text(
+                _format_live_offer_edit_summary(updated),
+                reply_markup=get_offer_live_edit_keyboard(offer_id, updated.get("offer_type") or "offer"),
+                parse_mode="HTML",
+            )
+            await callback.answer("✅ Скрытая ссылка удалена.")
 
 
 @router.message(OfferEditStates.waiting_for_value)
@@ -1526,6 +1710,12 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
         except ValueError:
             await message.answer(LEXICON_RU["err_offer_duration_invalid"], reply_markup=back_kb)
             return
+    elif field == "delivery_link":
+        try:
+            update_kwargs["delivery_link"] = normalize_delivery_link(raw)
+        except ValueError:
+            await message.answer(LEXICON_RU["err_offer_delivery_link_too_long"], reply_markup=back_kb)
+            return
 
     # Проверяем, поместится ли новый текст в подпись фото, если пост в группе — единое сообщение с фото
     candidate = dict(offer)
@@ -1542,6 +1732,16 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
     if not updated:
         await state.clear()
         await message.answer("❌ Не удалось обновить объявление.")
+        return
+
+    if field == "delivery_link":
+        await state.clear()
+        await message.answer(
+            f"✅ <b>Скрытая ссылка обновлена!</b> Новые покупатели получат её сразу после оплаты (в группе она не отображается).\n\n{_format_live_offer_edit_summary(updated)}",
+            reply_markup=get_offer_live_edit_keyboard(offer_id, updated.get("offer_type") or "offer"),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
         return
 
     ok, err = await _sync_offer_group_message(bot, updated)
@@ -1563,8 +1763,9 @@ async def process_offer_live_edit_value(message: Message, state: FSMContext, bot
     note = "✅ <b>Объявление обновлено и в базе, и в группе!</b>" if ok else "✅ Объявление обновлено в базе (пост в группе не удалось отредактировать)."
     await message.answer(
         f"{note}\n\n{_format_live_offer_edit_summary(updated)}",
-        reply_markup=get_offer_live_edit_keyboard(offer_id),
+        reply_markup=get_offer_live_edit_keyboard(offer_id, updated.get("offer_type") or "offer"),
         parse_mode="HTML",
+        disable_web_page_preview=True,
     )
 
 

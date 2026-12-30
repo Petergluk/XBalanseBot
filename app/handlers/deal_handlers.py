@@ -22,6 +22,7 @@ from app.keyboards import (
     get_review_group_keyboard,
 )
 from app.services.media_cards import safe_edit_or_replace_text
+from app.services.offer_delivery import format_delivery_block_html
 from app.services.deal_reviews import (
     MAX_REVIEW_CHARS,
     build_telegram_post_url,
@@ -87,6 +88,8 @@ async def process_deals_list(callback: CallbackQuery, state: FSMContext):
             title = html.escape(d.get("title") or "Товар на бирже")
             price = format_amount(Decimal(str(d.get("price") or 0)))
             lines.append(f"{idx}. «{title}» от {seller} — <b>{price} {CURRENCY_SYMBOL}</b>")
+            if (d.get("delivery_link") or "").strip():
+                lines.append(f"   🔗 {format_delivery_block_html(d.get('delivery_link'))}")
         text = "\n".join(lines)
         kb = get_pending_deals_keyboard(deals)
     await safe_edit_or_replace_text(callback, text, reply_markup=kb, parse_mode="HTML")

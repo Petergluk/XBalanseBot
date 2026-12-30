@@ -1168,7 +1168,7 @@ def get_offer_confirm_keyboard(offer_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_offer_draft_edit_keyboard() -> InlineKeyboardMarkup:
+def get_offer_draft_edit_keyboard(offer_type: str = "offer") -> InlineKeyboardMarkup:
     """Клавиатура выбора поля для редактирования черновика объявления перед публикацией."""
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -1183,13 +1183,17 @@ def get_offer_draft_edit_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="⏳ Срок (дней)", callback_data="offer_draft_edit:duration_days"),
         InlineKeyboardButton(text="📷 Фото", callback_data="offer_draft_edit:photo"),
     )
+    if offer_type != "request":
+        builder.row(
+            InlineKeyboardButton(text="🔗 Скрытая ссылка после покупки", callback_data="offer_draft_edit:delivery_link"),
+        )
     builder.row(
         InlineKeyboardButton(text="⬅️ К предпросмотру", callback_data="offer_draft_edit:back"),
     )
     return builder.as_markup()
 
 
-def get_offer_live_edit_keyboard(offer_id: int) -> InlineKeyboardMarkup:
+def get_offer_live_edit_keyboard(offer_id: int, offer_type: str = "offer") -> InlineKeyboardMarkup:
     """Клавиатура выбора поля для редактирования уже опубликованного объявления."""
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -1200,10 +1204,19 @@ def get_offer_live_edit_keyboard(offer_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="💰 Цена", callback_data=f"offer_live_edit:{offer_id}:price"),
         InlineKeyboardButton(text="📦 Количество", callback_data=f"offer_live_edit:{offer_id}:quantity"),
     )
-    builder.row(
-        InlineKeyboardButton(text="⏳ Срок (дней)", callback_data=f"offer_live_edit:{offer_id}:duration_days"),
-        InlineKeyboardButton(text="✅ Готово", callback_data=f"offer_live_edit:{offer_id}:done"),
-    )
+    if offer_type != "request":
+        builder.row(
+            InlineKeyboardButton(text="⏳ Срок (дней)", callback_data=f"offer_live_edit:{offer_id}:duration_days"),
+            InlineKeyboardButton(text="🔗 Ссылка после покупки", callback_data=f"offer_live_edit:{offer_id}:delivery_link"),
+        )
+        builder.row(
+            InlineKeyboardButton(text="✅ Готово", callback_data=f"offer_live_edit:{offer_id}:done"),
+        )
+    else:
+        builder.row(
+            InlineKeyboardButton(text="⏳ Срок (дней)", callback_data=f"offer_live_edit:{offer_id}:duration_days"),
+            InlineKeyboardButton(text="✅ Готово", callback_data=f"offer_live_edit:{offer_id}:done"),
+        )
     return builder.as_markup()
 
 
@@ -1242,6 +1255,16 @@ def get_offer_duration_skip_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text=LEXICON_RU["btn_skip_duration"], callback_data=GeneralAction(action="skip_duration").pack()),
+        InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
+    )
+    return builder.as_markup()
+
+
+def get_offer_delivery_link_skip_keyboard() -> InlineKeyboardMarkup:
+    """Создает клавиатуру для пропуска шага скрытой ссылки / доступа."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=LEXICON_RU["btn_skip_delivery_link"], callback_data=GeneralAction(action="skip_delivery_link").pack()),
         InlineKeyboardButton(text=LEXICON_RU["btn_cancel"], callback_data=GeneralAction(action="cancel_dialog").pack())
     )
     return builder.as_markup()
@@ -1366,11 +1389,20 @@ def get_persistent_bottom_keyboard(is_admin: bool = False) -> ReplyKeyboardMarku
 
 
 def get_pending_deals_keyboard(deals: list[dict]) -> InlineKeyboardMarkup:
-    """Список кнопок «✅ Получено» для каждой незакрытой покупки."""
+    """Список кнопок «🔗 Открыть доступ» (если есть ссылка) и «✅ Получено» для каждой незакрытой покупки."""
+    from app.services.offer_delivery import build_delivery_button_url
     builder = InlineKeyboardBuilder()
     for d in deals:
         raw_title = (d.get("title") or "Товар").strip()
         short_title = raw_title if len(raw_title) <= 28 else raw_title[:25] + "..."
+        delivery_url = build_delivery_button_url(d.get("delivery_link"))
+        if delivery_url:
+            builder.row(
+                InlineKeyboardButton(
+                    text=f"🔗 Открыть доступ: «{short_title}»",
+                    url=delivery_url,
+                )
+            )
         builder.row(
             InlineKeyboardButton(
                 text=f"✅ Получено: «{short_title}»",
@@ -1386,15 +1418,23 @@ def get_pending_deals_keyboard(deals: list[dict]) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_deal_confirm_button_keyboard(tx_id: int) -> InlineKeyboardMarkup:
-    """Кнопка быстрого подтверждения получения в уведомлении о покупке."""
+def get_deal_confirm_button_keyboard(tx_id: int | None, delivery_url: str | None = None) -> InlineKeyboardMarkup:
+    """Кнопки в уведомлении о покупке: ссылка на доступ (если есть) и «✅ Получено»."""
     builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(
-            text="✅ Получено",
-            callback_data=DealAction(action="done", tx_id=int(tx_id)).pack(),
+    if delivery_url:
+        builder.row(
+            InlineKeyboardButton(
+                text="🔗 Открыть ссылку",
+                url=delivery_url,
+            )
         )
-    )
+    if tx_id is not None:
+        builder.row(
+            InlineKeyboardButton(
+                text="✅ Получено",
+                callback_data=DealAction(action="done", tx_id=int(tx_id)).pack(),
+            )
+        )
     return builder.as_markup()
 
 

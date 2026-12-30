@@ -145,7 +145,7 @@ class TagRuleCreationStates(StatesGroup):
 class OfferCreationStates(StatesGroup):
     """
     Состояния для FSM создания нового объявления о продаже/обмене.
-    data: `message_ids`, `title`, `description`, `price`, `quantity`, `duration_days`, `photo_id`, `confirm_msg_id`
+    data: `message_ids`, `title`, `description`, `price`, `quantity`, `duration_days`, `delivery_link`, `photo_id`, `confirm_msg_id`
     """
     waiting_for_offer_type = State()
     waiting_for_title = State()
@@ -153,6 +153,7 @@ class OfferCreationStates(StatesGroup):
     waiting_for_price = State()
     waiting_for_quantity = State()
     waiting_for_duration = State()
+    waiting_for_delivery_link = State()
     waiting_for_photo = State()
     waiting_for_confirmation = State()
     waiting_for_edit_field_value = State()

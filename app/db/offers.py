@@ -18,21 +18,25 @@ class OfferRepository(BaseRepository):
         photo_id: Optional[str],
         quantity: int = 1,
         duration_days: int = 14,
-        offer_type: str = "offer"
+        offer_type: str = "offer",
+        delivery_link: Optional[str] = None
     ) -> int:
         """Создает объявление (предложение или запрос) в БД и возвращает его ID."""
         from decimal import Decimal
         price = Decimal(str(price))
         clean_type = "request" if offer_type == "request" else "offer"
+        clean_delivery = (delivery_link or "").strip() or None
+        if clean_type == "request":
+            clean_delivery = None
         user = await self.get_user(telegram_id=seller_telegram_id)
         if not user:
             raise ValueError("seller_not_found")
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, initial_quantity, expires_at, offer_type)
-                       VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, CURRENT_TIMESTAMP + %s * interval '1 day', %s) RETURNING id""",
-                    (user['id'], title, description, price, photo_id, quantity, quantity, duration_days, clean_type)
+                    """INSERT INTO offers (seller_id, title, description, price, photo_id, status, quantity, initial_quantity, expires_at, offer_type, delivery_link)
+                       VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, CURRENT_TIMESTAMP + %s * interval '1 day', %s, %s) RETURNING id""",
+                    (user['id'], title, description, price, photo_id, quantity, quantity, duration_days, clean_type, clean_delivery)
                 )
                 row = await cur.fetchone()
                 return row[0]
@@ -84,6 +88,10 @@ class OfferRepository(BaseRepository):
         if "duration_days" in fields:
             set_clauses.append("expires_at = CURRENT_TIMESTAMP + %s * interval '1 day'")
             params.append(int(fields["duration_days"]))
+        if "delivery_link" in fields:
+            set_clauses.append("delivery_link = %s")
+            val = (fields["delivery_link"] or "").strip()
+            params.append(val or None)
         if not set_clauses:
             return await self.get_offer(offer_id)
         params.append(offer_id)
@@ -162,7 +170,19 @@ class OfferRepository(BaseRepository):
                 if offer['expires_at'] and datetime.now(timezone.utc) > offer['expires_at']:
                     await conn.execute("UPDATE offers SET status = 'expired' WHERE id = %s", (offer_id,))
                     raise ValueError("offer_expired")
-                    
+
+                # Для лотов со скрытой ссылкой доступа защищаем от случайной повторной оплаты
+                if (offer.get('delivery_link') or '').strip():
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(
+                            """SELECT id FROM transactions
+                               WHERE offer_id = %s AND from_user_id = %s AND type = 'purchase'
+                               ORDER BY id DESC LIMIT 1""",
+                            (offer_id, buyer_id),
+                        )
+                        if await cur.fetchone():
+                            raise ValueError("already_purchased_offer")
+
                 # 5. Получаем актуальные данные покупателя и продавца
                 async with conn.cursor(row_factory=dict_row) as cur:
                     await cur.execute("SELECT * FROM users WHERE id = %s", (buyer_id,))
@@ -421,6 +441,21 @@ class OfferRepository(BaseRepository):
                     "owed_to_me_count": owed_to_me_count,
                 }
 
+    async def get_buyer_offer_purchase_tx_id(self, offer_id: int, buyer_telegram_id: int) -> Optional[int]:
+        """Возвращает ID последней покупки пользователя по указанному объявлению (если была)."""
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """SELECT t.id
+                       FROM transactions t
+                       JOIN users u ON u.id = t.from_user_id
+                       WHERE t.offer_id = %s AND u.telegram_id = %s AND t.type = 'purchase'
+                       ORDER BY t.id DESC LIMIT 1""",
+                    (offer_id, buyer_telegram_id),
+                )
+                row = await cur.fetchone()
+                return int(row[0]) if row else None
+
     async def get_buyer_pending_deals(self, buyer_telegram_id: int, limit: int = 15):
         """Возвращает незакрытые покупки пользователя с данными продавца."""
         async with self.pool.connection() as conn:
@@ -436,9 +471,11 @@ class OfferRepository(BaseRepository):
                               t.created_at,
                               s.id AS seller_id,
                               s.telegram_id AS seller_telegram_id,
-                              s.username AS seller_username
+                              s.username AS seller_username,
+                              o.delivery_link AS delivery_link
                        FROM transactions t
                        LEFT JOIN users s ON t.to_user_id = s.id
+                       LEFT JOIN offers o ON o.id = t.offer_id
                        WHERE t.from_user_id = %s AND t.type = 'purchase' AND t.fulfilled_at IS NULL
                        ORDER BY t.created_at DESC
                        LIMIT %s""",
